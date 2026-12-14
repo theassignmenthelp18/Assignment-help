@@ -4,6 +4,7 @@ import { ApiError } from './http.js';
 import { paiseToInr } from './auth.js';
 import { notifyStaff, emailCustomer } from './notify.js';
 import { now, round2, HOUR } from './util.js';
+import { fileAvailabilityMap } from './files.js';
 import { invalidateCouponCache } from './coupons.js';
 import { invalidateUserCache } from './auth.js';
 import { URGENCY_HOURS } from '../src/lib/pricing.js';
@@ -34,7 +35,15 @@ export async function orderJson(row, viewer = 'customer') {
     OrderMessage.find({ order_id: row.id }).sort({ id: 1 }).lean(),
     OrderTimeline.find({ order_id: row.id }).sort({ id: 1 }).lean(),
   ]);
-  const files = fileRows.map((f) => ({ id: f.public_id, name: f.name, size: f.size, kind: f.kind, uploadedAt: f.created_at }));
+  const avail = await fileAvailabilityMap(config.dataDir, row.code, fileRows);
+  const files = fileRows.map((f) => ({
+    id: f.public_id,
+    name: f.name,
+    size: f.size,
+    kind: f.kind,
+    available: avail.has(f.public_id),
+    uploadedAt: f.created_at,
+  }));
   const messages = msgRows.map((m) => ({
     id: m.id,
     from: viewer === 'customer' && m.sender === 'customer' ? 'you' : m.sender,

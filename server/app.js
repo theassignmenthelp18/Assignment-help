@@ -1,8 +1,9 @@
 // The backend: MongoDB (Mongoose) + API. Used by the production Express server (server/index.js)
 // and by the dev server (vite.config.js), so both run exactly the same code.
 import { config } from './config.js';
-import { connectMongo, Meta, User, nextId } from './models.js';
+import { connectMongo, Meta, User, Order, OrderFile, nextId } from './models.js';
 import { verifyRedisConnection, flushRedisWrites } from './redis.js';
+import { syncLocalUploadsToGridFS } from './files.js';
 import { createApi } from './api.js';
 import { hashPassword, invalidateUserCache } from './auth.js';
 import { seedCoupons } from './coupons.js';
@@ -53,6 +54,7 @@ export async function createApp() {
     globalThis.__iahMongoReady = (async () => {
       await Promise.all([connectMongo(config.mongoUri), verifyRedisConnection()]);
       await seedOnce();
+      void syncLocalUploadsToGridFS(config.dataDir, { Order, OrderFile }).catch(() => {});
       return true;
     })();
   }

@@ -9,7 +9,7 @@ import { ApiError } from './http.js';
 import { sha256 } from './security.js';
 import { paiseToInr, inrToPaise, isVerifiedOwner, effectiveRole, invalidateUserCache } from './auth.js';
 import { sendEmail, emailCustomer } from './notify.js';
-import { saveUploads, sendDownload } from './files.js';
+import { saveUploads, sendDownload, deleteStoredFile, gridfsUploadsBytes } from './files.js';
 import { ORDER_STATUSES, STATUS_MESSAGES, orderJson, orderByCode, addMessage, markPaid } from './orders.js';
 import { couponJson, couponInput, AUDIENCES, invalidateCouponCache } from './coupons.js';
 import { writerJson, writerInput } from './writers.js';
@@ -453,6 +453,8 @@ export function registerAdminRoutes({ add, publicChanged }) {
           name: f.name,
           size: f.size,
           stored_name: f.storedName,
+          gridfs_id: f.gridfsId,
+          content_type: f.contentType,
           uploaded_by: admin.id,
           created_at: now(),
         });
@@ -479,7 +481,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     const file = await OrderFile.findOne({ order_id: order.id, public_id: c.params.fileId }).lean();
     if (!file) throw new ApiError('File not found.', 404);
     await OrderFile.deleteOne({ id: file.id });
-    fs.rm(path.join(config.dataDir, 'uploads', order.code, file.stored_name), { force: true }, () => {});
+    await deleteStoredFile(config.dataDir, order.code, file);
     await audit(admin, 'order.file_delete', 'order', order.code, `Removed file "${file.name}" from ${order.code}`);
     return adminOrder(order);
   });
@@ -999,12 +1001,13 @@ export function registerAdminRoutes({ add, publicChanged }) {
     } catch {
       dbSize = 0;
     }
-    const [accounts, orders, files, writers, coupons] = await Promise.all([
+    const [accounts, orders, files, writers, coupons, gridfsBytes] = await Promise.all([
       User.countDocuments({}),
       Order.countDocuments({}),
       OrderFile.countDocuments({}),
       Writer.countDocuments({}),
       Coupon.countDocuments({}),
+      gridfsUploadsBytes(),
     ]);
     return {
       siteName: config.siteName,
@@ -1017,7 +1020,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       storage: {
         dataDir: config.dataDir,
         database: dbSize,
-        uploads: dirSize(path.join(config.dataDir, 'uploads')),
+        uploads: Math.max(gridfsBytes, dirSize(path.join(config.dataDir, 'uploads'))),
       },
       counts: { accounts, orders, files, writers, coupons },
       runtime: { node: process.version, uptimeSeconds: Math.round(process.uptime()), mode: config.isProd ? 'production' : 'development' },

@@ -93,6 +93,8 @@ const orderFileSchema = new Schema({
   name: { type: String, required: true },
   size: { type: Number, required: true },
   stored_name: { type: String, required: true },
+  gridfs_id: { type: String, default: null },
+  content_type: { type: String, default: '' },
   uploaded_by: { type: Number, default: null },
   created_at: { type: String, required: true },
 });

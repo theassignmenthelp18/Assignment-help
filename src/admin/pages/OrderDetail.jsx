@@ -4,6 +4,7 @@ import { FaDownload, FaUpload, FaPaperPlane, FaCheck, FaTrash, FaStickyNote } fr
 import useApi from '../../hooks/useApi.js';
 import { adminApi } from '../api.js';
 import { fileSize } from '../../lib/format.js';
+import { downloadFile } from '../../lib/download.js';
 import {
   PageHeader,
   Card,
@@ -361,34 +362,63 @@ function Files({ order, onChange }) {
     }
   };
 
+  const download = async (file) => {
+    await run(`dl:${file.id}`, async () => {
+      const res = await fetch(adminApi.fileUrl(order.id, file.id), { credentials: 'same-origin' });
+      if (!res.ok) {
+        let message = 'This file is no longer available.';
+        try {
+          const data = await res.json();
+          if (data?.message) message = data.message;
+        } catch {
+          /* ignore non-JSON errors */
+        }
+        throw new Error(message);
+      }
+      const blob = await res.blob();
+      downloadFile(URL.createObjectURL(blob), file.name);
+    });
+  };
+
   const list = (files, empty, canDelete) =>
     files.length ? (
       <ul className="a-files">
-        {files.map((f) => (
-          <li key={f.id}>
-            <a href={adminApi.fileUrl(order.id, f.id)} className="a-file-link">
-              <FaDownload aria-hidden="true" />
-              <span>{f.name}</span>
-            </a>
-            <small>
-              {fileSize(f.size)} · {relative(f.uploadedAt)}
-            </small>
-            {canDelete && (
-              <ConfirmButton
-                className="a-btn a-btn-icon a-btn-ghost"
-                question="Remove this file?"
-                confirmLabel="Remove"
-                title={`Remove ${f.name}`}
-                onConfirm={async () => {
-                  const next = await run('delete', () => adminApi.deleteFile(order.id, f.id), 'File removed');
-                  if (next) onChange(next);
+        {files.map((f) => {
+          const missing = f.available === false;
+          return (
+            <li key={f.id}>
+              <a
+                href={adminApi.fileUrl(order.id, f.id)}
+                className="a-file-link"
+                onClick={(e) => {
+                  e.preventDefault();
+                  download(f);
                 }}
               >
-                <FaTrash aria-label={`Remove ${f.name}`} />
-              </ConfirmButton>
-            )}
-          </li>
-        ))}
+                <FaDownload aria-hidden="true" />
+                <span>{busy === `dl:${f.id}` ? `Downloading ${f.name}…` : f.name}</span>
+              </a>
+              {missing && <Badge tone="warning">File missing</Badge>}
+              <small>
+                {fileSize(f.size)} · {relative(f.uploadedAt)}
+              </small>
+              {(canDelete || missing) && (
+                <ConfirmButton
+                  className="a-btn a-btn-icon a-btn-ghost"
+                  question="Remove this file?"
+                  confirmLabel="Remove"
+                  title={`Remove ${f.name}`}
+                  onConfirm={async () => {
+                    const next = await run('delete', () => adminApi.deleteFile(order.id, f.id), 'File removed');
+                    if (next) onChange(next);
+                  }}
+                >
+                  <FaTrash aria-label={`Remove ${f.name}`} />
+                </ConfirmButton>
+              )}
+            </li>
+          );
+        })}
       </ul>
     ) : (
       <p className="a-muted">{empty}</p>

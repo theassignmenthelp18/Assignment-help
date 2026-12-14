@@ -298,12 +298,15 @@ function Files({ order, onChange }) {
     <ul className="file-list">
       {list.map((file) => (
         <li key={file.id}>
-          <span className="file-name">{file.name}</span>
+          <span className="file-name">
+            {file.name}
+            {file.available === false ? ' (Unavailable — please re-upload)' : ''}
+          </span>
           <small>
             {fileSize(file.size)} · {formatDate(file.uploadedAt)}
           </small>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => download(file)} disabled={busy === file.id}>
-            <FaDownload aria-hidden="true" /> {busy === file.id ? 'Preparing…' : 'Download'}
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => download(file)} disabled={busy === file.id || file.available === false}>
+            <FaDownload aria-hidden="true" /> {busy === file.id ? 'Preparing…' : file.available === false ? 'Unavailable' : 'Download'}
           </button>
         </li>
       ))}

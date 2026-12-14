@@ -35,7 +35,7 @@ import {
 } from './auth.js';
 import { sendEmail, sendSms, notifyStaff, emailCustomer } from './notify.js';
 import * as payments from './payments.js';
-import { saveUploads, sendStoredFile, sendDownload, MAX_UPLOAD_BYTES } from './files.js';
+import { saveUploads, sendStoredFile, sendDownload, hasStoredFile, MAX_UPLOAD_BYTES } from './files.js';
 import { buildPdf } from './pdf.js';
 import { SAMPLES, SAMPLE_FILTERS, ANSWERS, BLOGS, BLOG_CATEGORIES, COUNTRIES, pageContent, searchSite } from './content.js';
 import { now, isoIn, text, normEmail, isEmail, round2, HOUR, requireText, requirePhone, paginate, matches } from './util.js';
@@ -506,6 +506,8 @@ export function createApi() {
           name: f.name,
           size: f.size,
           stored_name: f.storedName,
+          gridfs_id: f.gridfsId,
+          content_type: f.contentType,
           uploaded_by: user.id,
           created_at: now(),
         });
@@ -519,6 +521,7 @@ export function createApi() {
     const { order } = await ownOrder(c);
     const file = await OrderFile.findOne({ order_id: order.id, public_id: c.params.fileId }).lean();
     if (!file) throw new ApiError('File not found.', 404);
+    if (!(await hasStoredFile(config.dataDir, order.code, file))) throw new ApiError('This file is no longer available.', 404);
     return { url: `/api/orders/${order.code}/files/${file.public_id}/download`, name: file.name };
   });
   add('GET', '/orders/:id/files/:fileId/download', async (c) => {
@@ -526,7 +529,7 @@ export function createApi() {
     const order = user.role === 'admin' ? await orderByCode(c.params.id) : (await ownOrder(c)).order;
     const file = await OrderFile.findOne({ order_id: order.id, public_id: c.params.fileId }).lean();
     if (!file) throw new ApiError('File not found.', 404);
-    sendStoredFile(c.res, config.dataDir, order.code, file);
+    await sendStoredFile(c.res, config.dataDir, order.code, file);
   });
   add('POST', '/orders/:id/messages', async (c) => {
     const { user, order } = await ownOrder(c);
