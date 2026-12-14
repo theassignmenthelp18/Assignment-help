@@ -993,10 +993,19 @@ export function createApi() {
         const origin = req.headers.origin || req.headers.referer;
         if (origin) {
           const reqHost = req.headers.host;
+          const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
           const pubHost = config.publicUrl ? new URL(config.publicUrl).host : '';
+          const extraHosts = String(process.env.ALLOWED_ORIGINS || 'theassignmenthelp18.vercel.app')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
           try {
             const originHost = new URL(origin).host;
-            const allowed = originHost === reqHost || (pubHost && originHost === pubHost);
+            const allowed =
+              originHost === reqHost ||
+              (fwdHost && originHost === fwdHost) ||
+              (pubHost && originHost === pubHost) ||
+              extraHosts.includes(originHost);
             if (!allowed) throw new ApiError('Cross-origin request blocked.', 403);
           } catch (e) {
             if (e instanceof ApiError) throw e;
