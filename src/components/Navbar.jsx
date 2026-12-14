@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Link, goTo } from '../lib/navigation.jsx';
 import { useHydrated } from '../lib/ssr.js';
-import { FaBars, FaTimes, FaChevronDown, FaShoppingCart, FaSearch, FaPenNib, FaUserCircle } from 'react-icons/fa';
+import { FaBars, FaTimes, FaChevronDown, FaShoppingCart, FaSearch, FaUserCircle } from 'react-icons/fa';
 import { navMenu } from '../data/siteData.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { readSession } from '../lib/storage.js';

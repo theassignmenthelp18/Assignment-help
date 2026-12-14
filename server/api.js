@@ -262,7 +262,8 @@ export function createApi() {
     if (!isEmail(email)) throw new ApiError('Please enter a valid email address.', 400);
     checkPasswordStrength(c.body.password);
     if (await User.findOne({ email }).select('id').lean()) throw new ApiError('An account with this email already exists. Please log in.', 409);
-    const phone = c.body.phone ? requirePhone(c.body.countryCode, c.body.phone) : { countryCode: requirePhone(c.body.countryCode, '0000000').countryCode, phone: '' };
+    const rawPhone = String(c.body.phone ?? '').trim();
+    const phone = rawPhone ? requirePhone(c.body.countryCode, rawPhone) : { countryCode: requirePhone(c.body.countryCode || '+91', '0000000').countryCode, phone: '' };
     const id = await nextId('users');
     const ts = now();
     const created = await User.create({
@@ -667,8 +668,10 @@ export function createApi() {
     if (order.paid_at || order.status !== 'pending_payment') {
       return { status: 'paid', order: await orderJson(order) };
     }
+    const paymentId = Number(c.body?.paymentId);
+    if (!Number.isFinite(paymentId)) throw new ApiError('Invalid payment session.', 400);
     const payment = await Payment.findOne({
-      id: Number(c.body.paymentId),
+      id: paymentId,
       order_id: order.id,
       provider: 'razorpay',
     }).lean();

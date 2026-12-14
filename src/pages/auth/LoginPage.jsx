@@ -27,7 +27,9 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  if (user) return <Redirect to={next} />;
+  const targetFor = (account) => (account?.role === 'admin' && next === '/dashboard' ? '/admin' : next);
+
+  if (user) return <Redirect to={targetFor(user)} />;
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const run = (action) => async (e) => {
@@ -49,7 +51,7 @@ export default function LoginPage() {
   });
   const doLogin = run(async () => {
     const me = await login({ email: form.email, password: form.password });
-    goTo(me?.role === 'admin' && next === '/dashboard' ? '/admin' : next, { replace: true });
+    goTo(targetFor(me), { replace: true });
   });
   const doRegister = run(async () => {
     await register({ name: form.name, email: form.email, countryCode: form.countryCode, phone: form.phone, password: form.password });
@@ -99,7 +101,7 @@ export default function LoginPage() {
         <form onSubmit={doLogin} className="auth-form">
           <p className="auth-email">
             {form.email}{' '}
-            <button type="button" className="link-btn" onClick={() => setStep('email')}>
+            <button type="button" className="link-btn" onClick={() => { setStep('email'); setError(''); }}>
               Change
             </button>
           </p>
@@ -119,7 +121,7 @@ export default function LoginPage() {
         <form onSubmit={doRegister} className="auth-form">
           <p className="auth-email">
             New here: {form.email}{' '}
-            <button type="button" className="link-btn" onClick={() => setStep('email')}>
+            <button type="button" className="link-btn" onClick={() => { setStep('email'); setError(''); }}>
               Change
             </button>
           </p>
@@ -160,7 +162,7 @@ export default function LoginPage() {
             {busy ? 'Please wait…' : otpSent ? 'Verify and log in' : 'Send code'}
           </button>
           {otpSent && (
-            <button type="button" className="link-btn" onClick={() => setOtpSent(null)}>
+            <button type="button" className="link-btn" onClick={() => { setOtpSent(null); setError(''); }}>
               Use a different number
             </button>
           )}

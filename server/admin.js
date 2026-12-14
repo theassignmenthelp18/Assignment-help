@@ -46,6 +46,11 @@ const PAYMENT_METHODS = ['Bank transfer', 'UPI', 'Cash', 'Card (outside the site
 const day = (iso) => iso.slice(0, 10);
 const escapeRe = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ciRegex = (q) => new RegExp(escapeRe(q), 'i');
+const numId = (v, what = 'Record') => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new ApiError(`${what} not found.`, 404);
+  return n;
+};
 
 export function registerAdminRoutes({ add, publicChanged }) {
   const staff = (c) => c.requireAdmin();
@@ -190,7 +195,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
   }
 
   async function userById(id) {
-    const user = await User.findOne({ id: Number(id) }).lean();
+    const user = await User.findOne({ id: numId(id, 'Customer') }).lean();
     if (!user) throw new ApiError('Customer not found.', 404);
     const [enriched] = await enrichCustomers([user]);
     return enriched;
@@ -734,7 +739,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('PATCH', '/admin/inbox/:id', async (c) => {
     const admin = staff(c);
-    const lead = await Lead.findOne({ id: Number(c.params.id) }).lean();
+    const lead = await Lead.findOne({ id: numId(c.params.id, 'Request') }).lean();
     if (!lead) throw new ApiError('Request not found.', 404);
     const status = c.body.status === undefined ? lead.status : c.body.status === 'handled' ? 'handled' : 'new';
     const notes = c.body.notes === undefined ? lead.notes : text(c.body.notes, 2000);
@@ -745,7 +750,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('DELETE', '/admin/inbox/:id', async (c) => {
     const admin = staff(c);
-    const lead = await Lead.findOne({ id: Number(c.params.id) }).lean();
+    const lead = await Lead.findOne({ id: numId(c.params.id, 'Request') }).lean();
     if (!lead) throw new ApiError('Request not found.', 404);
     await Lead.deleteOne({ id: lead.id });
     await audit(admin, 'lead.delete', 'lead', lead.id, `Deleted ${lead.type} request from ${lead.name || lead.email || lead.phone}`);
@@ -776,7 +781,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('PATCH', '/admin/reviews/:id', async (c) => {
     const admin = staff(c);
-    const review = await Review.findOne({ id: Number(c.params.id) }).lean();
+    const review = await Review.findOne({ id: numId(c.params.id, 'Review') }).lean();
     if (!review) throw new ApiError('Review not found.', 404);
     const status = ['approved', 'rejected', 'pending'].includes(c.body.status) ? c.body.status : 'pending';
     await Review.updateOne({ id: review.id }, { $set: { status } });
@@ -787,7 +792,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('DELETE', '/admin/reviews/:id', async (c) => {
     const admin = staff(c);
-    const review = await Review.findOne({ id: Number(c.params.id) }).lean();
+    const review = await Review.findOne({ id: numId(c.params.id, 'Review') }).lean();
     if (!review) throw new ApiError('Review not found.', 404);
     await Review.deleteOne({ id: review.id });
     await audit(admin, 'review.delete', 'review', review.id, `Deleted review by ${review.name}`);
@@ -832,7 +837,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('PATCH', '/admin/coupons/:id', async (c) => {
     const admin = staff(c);
-    const existing = await Coupon.findOne({ id: Number(c.params.id) }).lean();
+    const existing = await Coupon.findOne({ id: numId(c.params.id, 'Coupon') }).lean();
     if (!existing) throw new ApiError('Coupon not found.', 404);
     const v = couponInput(c.body, existing);
     const clash = await Coupon.findOne({ code: v.code, id: { $ne: existing.id } }).select('id').lean();
@@ -866,7 +871,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('DELETE', '/admin/coupons/:id', async (c) => {
     const admin = staff(c);
-    const existing = await Coupon.findOne({ id: Number(c.params.id) }).lean();
+    const existing = await Coupon.findOne({ id: numId(c.params.id, 'Coupon') }).lean();
     if (!existing) throw new ApiError('Coupon not found.', 404);
     await Coupon.deleteOne({ id: existing.id });
     await audit(admin, 'coupon.delete', 'coupon', existing.id, `Deleted coupon ${existing.code}`);
@@ -920,7 +925,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('PATCH', '/admin/writers/:id', async (c) => {
     const admin = staff(c);
-    const existing = await Writer.findOne({ id: Number(c.params.id) }).lean();
+    const existing = await Writer.findOne({ id: numId(c.params.id, 'Writer') }).lean();
     if (!existing) throw new ApiError('Writer not found.', 404);
     const v = writerInput(c.body, existing);
     if (await Writer.findOne({ slug: v.slug, id: { $ne: existing.id } }).select('id').lean()) {
@@ -961,7 +966,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('DELETE', '/admin/writers/:id', async (c) => {
     const admin = staff(c);
-    const existing = await Writer.findOne({ id: Number(c.params.id) }).lean();
+    const existing = await Writer.findOne({ id: numId(c.params.id, 'Writer') }).lean();
     if (!existing) throw new ApiError('Writer not found.', 404);
     const n = await Order.countDocuments({ writer_slug: existing.slug });
     if (n) throw new ApiError(`${existing.name} is assigned to ${n} order(s). Hide the profile instead of deleting it.`, 409);

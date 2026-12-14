@@ -7,7 +7,7 @@ import { Link } from '../lib/navigation.jsx';
 
 
 const icons = [FaClipboardList, FaCreditCard, FaInbox];
-const STEP_MS = 7000; // how long each step stays active before moving on
+const STEP_MS = 2500; // how long each step stays active before moving on
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -26,6 +26,8 @@ export default function HowItWorks() {
   useEffect(() => setReducedMotion(prefersReducedMotion()), []);
   const [sectionRef, onScreen] = useInView({ rootMargin: '300px' });
   const videoRefs = useRef([]);
+  const remainingRef = useRef(STEP_MS);
+  const startedAtRef = useRef(0);
 
   const running = onScreen && !hovered && !reducedMotion;
 
@@ -34,11 +36,26 @@ export default function HowItWorks() {
     if (onScreen) setSeen(true);
   }, [onScreen]);
 
-  // Auto-advance to the next step.
+  // Reset remaining time when the active step or manual cycle changes.
+  useEffect(() => {
+    remainingRef.current = STEP_MS;
+  }, [active, cycle]);
+
+  // Auto-advance to the next step while keeping pause/resume synced with the progress bar.
   useEffect(() => {
     if (!running) return undefined;
-    const id = setTimeout(() => setActive((i) => (i + 1) % steps.length), STEP_MS);
-    return () => clearTimeout(id);
+    startedAtRef.current = performance.now();
+    const wait = Math.max(50, remainingRef.current);
+    const id = setTimeout(() => {
+      remainingRef.current = STEP_MS;
+      setActive((i) => (i + 1) % steps.length);
+    }, wait);
+    return () => {
+      clearTimeout(id);
+      if (startedAtRef.current) {
+        remainingRef.current = Math.max(0, remainingRef.current - (performance.now() - startedAtRef.current));
+      }
+    };
   }, [running, active, cycle]);
 
   // Play only the active video, and only while the section is visible.
@@ -126,7 +143,7 @@ export default function HowItWorks() {
                   muted
                   loop
                   playsInline
-                  preload={i === active ? 'auto' : 'none'}
+                  preload={i === active || i === (active + 1) % steps.length ? 'auto' : 'metadata'}
                   aria-label={`Step ${i + 1}: ${step.title}`}
                 />
               ))}
