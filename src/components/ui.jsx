@@ -166,8 +166,9 @@ const FALLBACK_COUNTRIES = [
 // Country dial-code picker, loaded from GET /api/countries (one request per visit).
 export function CountryCodeSelect({ value, onChange, name = 'countryCode', id, className = '' }) {
   const { data } = useApi(() => api.meta.countries(), []);
+  const list = Array.isArray(data) && data.length ? data : FALLBACK_COUNTRIES;
   const groups = new Map();
-  (data || FALLBACK_COUNTRIES).forEach((c) => groups.set(c.dial, [...(groups.get(c.dial) || []), c.name]));
+  list.forEach((c) => groups.set(c.dial, [...(groups.get(c.dial) || []), c.name]));
   return (
     <select id={id} name={name} value={value} onChange={(e) => onChange?.(e.target.value)} aria-label="Country code" className={className}>
       {[...groups].map(([dial, names]) => (

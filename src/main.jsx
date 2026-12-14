@@ -5,6 +5,37 @@ import App from './App.jsx';
 import { AuthProvider } from './auth/AuthContext.jsx';
 import { readPageSnapshot } from './lib/ssr.js';
 
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(error) {
+    console.error('[app]', error);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: '48px 20px', textAlign: 'center', fontFamily: 'system-ui, sans-serif' }}>
+          <h1 style={{ fontSize: '22px', marginBottom: '10px' }}>Something went wrong</h1>
+          <p style={{ color: '#555', marginBottom: '18px' }}>Please reload the page to continue.</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{ padding: '10px 20px', borderRadius: '8px', border: 0, background: '#e65327', color: '#fff', fontWeight: 600, cursor: 'pointer' }}
+          >
+            Reload page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // Self-hosted fonts (bundled with the site, no Google Fonts request).
 // Poppins: the original site's font, in the same four weights it uses.
 import '@fontsource/poppins/latin-400.css';
@@ -29,12 +60,14 @@ document.querySelectorAll('link[data-dev-css]').forEach((link) => link.remove())
 
 const app = (
   <React.StrictMode>
-    {/* Opt in to React Router v7 behaviour now (also silences its upgrade warnings) */}
-    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <AuthProvider>
-        <App />
-      </AuthProvider>
-    </BrowserRouter>
+    <AppErrorBoundary>
+      {/* Opt in to React Router v7 behaviour now (also silences its upgrade warnings) */}
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <AuthProvider>
+          <App />
+        </AuthProvider>
+      </BrowserRouter>
+    </AppErrorBoundary>
   </React.StrictMode>
 );
 

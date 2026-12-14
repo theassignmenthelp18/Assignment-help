@@ -73,10 +73,14 @@ async function httpRequest(method, path, { body, query, signal } = {}) {
       credentials: 'same-origin',
     });
     const type = res.headers.get('content-type') || '';
-    const data = type.includes('application/json') ? await res.json() : await res.text();
+    const isJson = type.includes('application/json');
+    const data = isJson ? await res.json() : await res.text();
     if (!res.ok) {
       const message = (data && typeof data === 'object' && (data.message || data.error)) || res.statusText;
       throw new ApiError(message || 'Request failed', res.status, data);
+    }
+    if (!isJson) {
+      throw new ApiError('The API service is temporarily unavailable.', 503);
     }
     return data;
   } catch (error) {
