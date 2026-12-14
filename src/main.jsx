@@ -42,14 +42,12 @@ import '@fontsource/poppins/latin-400.css';
 import '@fontsource/poppins/latin-500.css';
 import '@fontsource/poppins/latin-600.css';
 import '@fontsource/poppins/latin-700.css';
-// Inter: free stand-in for Apple's SF Pro on Windows/Android
-// (iPhone, iPad and Mac use their built-in SF Pro instead; see --font-apple).
+// Inter: crisp stand-in for Apple's SF Pro Text on Windows/Android
+// (iPhone, iPad and Mac use their built-in SF Pro directly; see --font-apple).
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
 import '@fontsource/inter/latin-700.css';
-// Oswald: the condensed logo wordmark.
-import '@fontsource/oswald/latin-700.css';
 
 import './index.css';
 import './styles/pages.css';

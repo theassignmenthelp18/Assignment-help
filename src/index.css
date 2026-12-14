@@ -33,15 +33,15 @@
   --shadow: 0 12px 32px rgba(8, 36, 26, 0.1);
   --shadow-lg: 0 24px 60px rgba(8, 36, 26, 0.16);
   --hero-grad: linear-gradient(135deg, #315b55 0%, #0b2b28 55%, #061b19 100%);
-  /* Fonts (files are bundled from @fontsource, see main.jsx)
-     --font-brand: Poppins, the original site's font.
-     --font-apple: Apple's San Francisco (SF Pro). It is never downloaded:
-       iPhone/iPad/Mac already have it (-apple-system / BlinkMacSystemFont).
-       Other devices fall back to Inter, a free font drawn to match SF Pro. */
-  --font-brand: 'Poppins', 'Helvetica Neue', Arial, sans-serif;
+  /* Uniform Apple typography: SF Pro Text/Display on Apple devices, Inter + Poppins fallback elsewhere,
+     and Apple New York / Georgia serif accents for editorial flourishes. */
   --font-apple: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Inter',
     'Helvetica Neue', 'Segoe UI', Roboto, Arial, sans-serif;
-  --font-logo: 'Oswald', 'Arial Narrow', sans-serif;
+  --font-display: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Poppins', 'Inter',
+    'Helvetica Neue', sans-serif;
+  --font-brand: var(--font-apple);
+  --font-logo: var(--font-display);
+  --font-fancy: 'New York', 'Iowan Old Style', Georgia, 'Times New Roman', serif;
   /* Apple's SF Mono on Apple devices (built in), Consolas/Menlo elsewhere: promo codes */
   --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
   --nav-h: 88px;
@@ -62,7 +62,7 @@ html {
 }
 body {
   margin: 0;
-  font-family: var(--font-brand);
+  font-family: var(--font-apple);
   color: var(--text);
   background: var(--bg);
   line-height: 1.6;
@@ -74,7 +74,9 @@ h2,
 h3,
 h4 {
   margin: 0;
-  line-height: 1.25;
+  font-family: var(--font-display);
+  letter-spacing: -0.022em;
+  line-height: 1.22;
   color: var(--ink);
 }
 p {
@@ -425,13 +427,14 @@ textarea,
 .logo {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   flex-shrink: 0;
+  min-width: 0;
   text-decoration: none;
 }
 .logo-mark {
-  width: 48px;
-  height: 48px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -453,26 +456,28 @@ textarea,
   flex-direction: column;
   line-height: 1.08;
   gap: 2px;
+  min-width: 0;
 }
 .logo-text strong {
-  font-family: var(--font-logo);
-  font-size: 25px;
+  font-family: var(--font-display);
+  font-size: 22px;
   font-weight: 700;
-  letter-spacing: 0.015em;
-  text-transform: uppercase;
+  letter-spacing: -0.028em;
   color: var(--ink);
   white-space: nowrap;
 }
 .logo-text em {
   font-style: normal;
-  color: var(--brand);
+  color: var(--accent);
 }
 .logo-text small {
-  font-size: 11.5px;
+  font-family: var(--font-apple);
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #555;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .nav-desktop {
@@ -640,14 +645,15 @@ textarea,
   border-bottom: 1px solid var(--line);
 }
 .drawer-head .logo-text strong {
-  font-size: 19px;
+  font-size: 18px;
+  letter-spacing: -0.025em;
 }
 .drawer-head .logo-text small {
-  font-size: 12px;
+  font-size: 9.5px;
 }
 .drawer-head .logo-mark {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
 }
 .drawer-list > li {
   border-bottom: 1px solid var(--line);
@@ -2694,13 +2700,13 @@ textarea,
 }
 .footer .logo-text strong {
   color: #fff;
-  font-size: 24px;
+  font-size: 23px;
 }
 .footer .logo-text small {
   color: #b9d3c7;
 }
 .footer .logo-text em {
-  color: var(--brand-400);
+  color: #ff7a52;
 }
 .footer-brand p {
   margin-top: 18px;
@@ -3999,6 +4005,22 @@ textarea,
   font-size: 11px;
   line-height: 1.4;
 }
+.request-card .deadline-picker-row {
+  margin-top: 12px;
+  gap: 11px;
+}
+.request-card .deadline-pill {
+  min-height: 44px;
+  padding: 9px 14px;
+  font-size: 13.5px;
+}
+@media (max-width: 640px) {
+  .request-card .deadline-pill {
+    min-height: 46px;
+    padding: 10px 14px;
+    font-size: 16px;
+  }
+}
 .request-consent input {
   width: 16px;
   height: 16px;
@@ -4044,7 +4066,7 @@ textarea,
     font-size: 16px;
   }
   .logo-text strong {
-    font-size: 23px;
+    font-size: 21px;
   }
   .hero-slide {
     padding: 28px 32px 0 40px;
@@ -4255,15 +4277,24 @@ textarea,
   .mobile-bar .mobile-order svg {
     color: #fff;
   }
+  .logo {
+    gap: 9px;
+    flex: 0 1 auto;
+  }
+  .logo-text {
+    gap: 1px;
+  }
   .logo-text strong {
-    font-size: 20px;
+    font-size: clamp(17.5px, 4.6vw, 20px);
+    letter-spacing: -0.025em;
   }
   .logo-text small {
-    font-size: 12px;
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
   }
   .logo-mark {
-    width: 34px;
-    height: 34px;
+    width: 40px;
+    height: 40px;
   }
   .logo-mark svg {
     font-size: 15px;
@@ -4481,17 +4512,20 @@ textarea,
     font-size: 17px;
   }
   .logo {
-    gap: 10px;
+    gap: 8px;
   }
   .logo-mark {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
   }
   .logo-text strong {
-    font-size: 16px;
+    font-size: clamp(16.5px, 4.5vw, 18.5px);
+    letter-spacing: -0.022em;
   }
   .logo-text small {
-    font-size: 11px;
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    opacity: 0.9;
   }
   .nav-actions {
     gap: 4px;
@@ -4505,8 +4539,13 @@ textarea,
 }
 
 @media (max-width: 360px) {
+  .logo-mark {
+    width: 33px;
+    height: 33px;
+  }
   .logo-text strong {
-    font-size: 14px;
+    font-size: 15.5px;
+    letter-spacing: -0.02em;
   }
   .logo-text small {
     display: none;
@@ -4662,9 +4701,9 @@ textarea,
     display: inline-block;
     padding: 7px 0;
   }
-  /* The footer logo is larger than the header one: scale it so it fits 320px screens */
+  /* The footer logo is larger than the header one: scale it cleanly across phones */
   .footer .logo-text strong {
-    font-size: clamp(18px, 6vw, 24px);
+    font-size: clamp(20px, 5.5vw, 24px);
   }
 }
 

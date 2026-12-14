@@ -3,6 +3,13 @@ import { Link } from '../lib/navigation.jsx';
 import api from '../api/index.js';
 import { calculator, modules } from '../data/siteData.js';
 import { quotePrice, WORDS_PER_PAGE } from '../lib/pricing.js';
+import {
+  DEADLINE_TIMES,
+  addDaysDate,
+  maxDeadlineDate,
+  toDateInput,
+  urgencyFromDeadline,
+} from '../lib/deadline.js';
 import { writeSession } from '../lib/storage.js';
 import { CountryCodeSelect } from './ui.jsx';
 
@@ -18,6 +25,8 @@ export default function PriceCalculator({ onMoreDiscounts, defaultService = '', 
   const [subject, setSubject] = useState(variant === 'request' ? '' : defaultSubject);
   const [pages, setPages] = useState('');
   const [urgency, setUrgency] = useState('');
+  const [deadlineDate, setDeadlineDate] = useState(() => addDaysDate(7));
+  const [deadlineTime, setDeadlineTime] = useState('22:00');
   const [email, setEmail] = useState('');
   const [countryCode, setCountryCode] = useState('+91');
   const [phone, setPhone] = useState('');
@@ -52,18 +61,29 @@ export default function PriceCalculator({ onMoreDiscounts, defaultService = '', 
 
   const subjects = subject && !modules.includes(subject) ? [subject, ...modules] : modules;
 
+  const requestUrgency = variant === 'request' ? urgencyFromDeadline(deadlineDate, deadlineTime) : urgency;
+
   const orderLink = useMemo(() => {
     const params = new URLSearchParams();
     if (service) params.set('service', service);
     if (subject) params.set('subject', subject);
     if (pages) params.set('pages', pages);
-    if (urgency) params.set('urgency', urgency);
+    if (variant === 'request') {
+      if (deadlineDate) params.set('deadlineDate', deadlineDate);
+      if (deadlineTime) params.set('deadlineTime', deadlineTime);
+      if (requestUrgency) params.set('urgency', requestUrgency);
+    } else if (urgency) {
+      params.set('urgency', urgency);
+    }
     const query = params.toString();
     return query ? `/order?${query}` : '/order';
-  }, [service, subject, pages, urgency]);
+  }, [variant, service, subject, pages, urgency, deadlineDate, deadlineTime, requestUrgency]);
 
   if (variant === 'request') {
     const shownPages = Number(pages) || 0;
+    const minDate = toDateInput(new Date());
+    const maxDate = maxDeadlineDate();
+    const incomplete = !service || !subject || !pages || !deadlineDate || !deadlineTime || !email || !phone || !consented;
     return (
       <form className="calc-card request-card" onSubmit={(event) => event.preventDefault()}>
         <div className="request-heading">
@@ -101,13 +121,6 @@ export default function PriceCalculator({ onMoreDiscounts, defaultService = '', 
               {subjects.map((item) => <option key={item}>{item}</option>)}
             </select>
           </label>
-          <label className="request-field">
-            <span>Deadline</span>
-            <select value={urgency} onChange={(event) => setUrgency(event.target.value)} required>
-              <option value="">Choose a deadline</option>
-              {calculator.urgency.map((item) => <option key={item.label}>{item.label}</option>)}
-            </select>
-          </label>
           <label className="request-field request-pages">
             <span>Pages <small>{shownPages ? `${shownPages * WORDS_PER_PAGE} words` : 'Choose length'}</small></span>
             <div className="request-stepper">
@@ -118,13 +131,45 @@ export default function PriceCalculator({ onMoreDiscounts, defaultService = '', 
           </label>
         </div>
 
+        <div className="deadline-picker-row">
+          <div className="deadline-field">
+            <label htmlFor="rq-deadline-date">DEADLINE DATE</label>
+            <input
+              id="rq-deadline-date"
+              type="date"
+              className="deadline-pill"
+              min={minDate}
+              max={maxDate}
+              value={deadlineDate}
+              onChange={(event) => setDeadlineDate(event.target.value)}
+              suppressHydrationWarning
+              required
+            />
+          </div>
+          <div className="deadline-field">
+            <label htmlFor="rq-deadline-time">DEADLINE TIME</label>
+            <select
+              id="rq-deadline-time"
+              className="deadline-pill"
+              value={deadlineTime}
+              onChange={(event) => setDeadlineTime(event.target.value)}
+            >
+              {DEADLINE_TIMES.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
         <label className="request-consent">
           <input type="checkbox" checked={consented} onChange={(event) => setConsented(event.target.checked)} />
           <span>I agree to continue to the order review with these details.</span>
         </label>
-        <Link to={orderLink} aria-disabled={!service || !subject || !pages || !urgency || !email || !phone || !consented} className={`btn btn-accent btn-block request-submit${!service || !subject || !pages || !urgency || !email || !phone || !consented ? ' is-disabled' : ''}`} onClick={(event) => {
+        <Link to={orderLink} aria-disabled={incomplete} className={`btn btn-accent btn-block request-submit${incomplete ? ' is-disabled' : ''}`} onClick={(event) => {
           const form = event.currentTarget.closest('form');
-          if (!form?.reportValidity() || !service || !subject || !pages || !urgency || !email || !phone || !consented) {
+          if (!form?.reportValidity() || incomplete) {
             event.preventDefault();
             return;
           }

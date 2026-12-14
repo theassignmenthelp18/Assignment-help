@@ -8,7 +8,15 @@ import { useAuth } from '../../auth/AuthContext.jsx';
 import useApi from '../../hooks/useApi.js';
 import usePageTitle from '../../hooks/usePageTitle.js';
 import { calculator, modules, whatsappLink } from '../../data/siteData.js';
-import { LEVELS, MAX_PAGES, WORDS_PER_PAGE, DEFAULT_COUPON, URGENCY_HOURS, quotePrice } from '../../lib/pricing.js';
+import { LEVELS, MAX_PAGES, WORDS_PER_PAGE, DEFAULT_COUPON, quotePrice } from '../../lib/pricing.js';
+import {
+  DEADLINE_TIMES,
+  addDaysDate,
+  dateFromUrgency,
+  maxDeadlineDate,
+  toDateInput,
+  urgencyFromDeadline,
+} from '../../lib/deadline.js';
 import { formatINR, formatDateTime, fileSize } from '../../lib/format.js';
 import { readSession, writeSession, removeSession, FILE_WARNING_KEY } from '../../lib/storage.js';
 import { PageHeader, Field, Alert, Loader } from '../../components/ui.jsx';
@@ -23,51 +31,7 @@ import { openRazorpayCheckout } from '../../lib/razorpay.js';
  */
 
 const DRAFT_KEY = 'iah-order-draft';
-const PREFILL_KEYS = ['service', 'subject', 'level', 'pages', 'urgency', 'topic', 'instructions', 'writer'];
-
-const toDateInput = (d) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
-
-const addDaysDate = (days) => {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return toDateInput(d);
-};
-
-const maxDeadlineDate = () => {
-  const d = new Date();
-  d.setMonth(d.getMonth() + 4);
-  return toDateInput(d);
-};
-
-const DEADLINE_TIMES = Array.from({ length: 24 }, (_, h) => {
-  const val = `${String(h).padStart(2, '0')}:00`;
-  const h12 = h % 12 || 12;
-  const ampm = h < 12 ? 'AM' : 'PM';
-  return { value: val, label: `${h12}:00 ${ampm}` };
-});
-
-function dateFromUrgency(urgency) {
-  const hours = URGENCY_HOURS[urgency] || 240;
-  return toDateInput(new Date(Date.now() + hours * 3600 * 1000));
-}
-
-function urgencyFromDeadline(dateStr, timeStr) {
-  const target = new Date(`${dateStr}T${timeStr || '22:00'}:00`);
-  if (Number.isNaN(target.getTime())) return '10 Days';
-  const hours = (target.getTime() - Date.now()) / 3600000;
-  if (hours <= 12) return '12 Hours';
-  if (hours <= 24) return '24 Hours';
-  if (hours <= 48) return '2 Days';
-  if (hours <= 72) return '3 Days';
-  if (hours <= 120) return '5 Days';
-  if (hours <= 168) return '7 Days';
-  return '10 Days';
-}
+const PREFILL_KEYS = ['service', 'subject', 'level', 'pages', 'urgency', 'deadlineDate', 'deadlineTime', 'topic', 'instructions', 'writer'];
 
 const EMPTY = {
   service: '',
@@ -108,7 +72,7 @@ function initialState(params) {
   }
   if (!FALLBACK_OPTIONS.services.includes(form.service)) form.service = '';
   if (!FALLBACK_OPTIONS.urgencies.includes(form.urgency)) form.urgency = EMPTY.urgency;
-  if (fromLink && params.get('urgency')) form.deadlineDate = dateFromUrgency(form.urgency);
+  if (fromLink && params.get('urgency') && !params.get('deadlineDate')) form.deadlineDate = dateFromUrgency(form.urgency);
   if (!form.deadlineDate || form.deadlineDate < toDateInput(new Date()) || form.deadlineDate > maxDeadlineDate()) {
     form.deadlineDate = dateFromUrgency(form.urgency);
   }

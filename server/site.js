@@ -1,4 +1,5 @@
 // Production website: static files from dist/, every page rendered on the server, sitemap and robots.txt.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -67,6 +68,7 @@ export async function createSite({ api }) {
     throw new Error('The site has not been built yet. Run "npm run build" first.');
   }
   const template = fs.readFileSync(templatePath, 'utf8');
+  const buildTag = crypto.createHash('sha256').update(template).update(fs.readFileSync(serverEntry)).digest('hex').slice(0, 12);
   const { render } = await import(pathToFileURL(serverEntry).href);
 
   // The staff panel is a separate app (admin.html): one shell page for /admin and everything under it.
@@ -160,7 +162,7 @@ export async function createSite({ api }) {
 
   async function loadOrRenderPage(pathname, pubVer, { skipRedis = false } = {}) {
     const canCacheRemote = !PRIVATE_PAGES.test(pathname);
-    const redisKey = `iah:ssr:v${pubVer}:${pathname}`;
+    const redisKey = `iah:ssr:${buildTag}:v${pubVer}:${pathname}`;
 
     if (redis && canCacheRemote && !skipRedis) {
       try {

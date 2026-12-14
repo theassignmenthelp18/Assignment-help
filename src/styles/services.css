@@ -231,7 +231,7 @@
   float: left;
   padding: 6px 10px 0 0;
   color: var(--brand);
-  font-family: var(--font-brand);
+  font-family: var(--font-fancy);
   font-size: 64px;
   font-weight: 700;
   line-height: 0.9;
@@ -318,10 +318,10 @@
 .ess-example blockquote {
   margin: 12px 0 0;
   color: var(--ink);
-  font-family: var(--font-apple);
-  font-size: 18px;
+  font-family: var(--font-fancy);
+  font-size: 18.5px;
   font-style: italic;
-  line-height: 1.7;
+  line-height: 1.72;
 }
 .ess-checks {
   background: var(--bg-grey);
@@ -858,8 +858,10 @@
   box-shadow: var(--shadow-sm);
 }
 .hw-tip-num {
-  font-family: var(--font-logo);
+  font-family: var(--font-display);
   font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
   line-height: 1;
   color: var(--accent);
 }
