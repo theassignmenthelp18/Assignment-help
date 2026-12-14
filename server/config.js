@@ -13,7 +13,7 @@ try {
 }
 
 const env = process.env;
-const str = (name, fallback = '') => (env[name] ?? fallback).trim();
+const str = (name, fallback = '') => (env[name] ?? fallback).trim().replace(/^['"]|['"]$/g, '');
 const list = (name) =>
   str(name)
     .split(',')

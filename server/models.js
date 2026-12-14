@@ -255,7 +255,21 @@ export const Meta = mongoose.models.Meta || mongoose.model('Meta', metaSchema);
 export async function connectMongo(uri) {
   if (mongoose.connection.readyState === 1) return mongoose.connection;
   mongoose.set('strictQuery', true);
-  await mongoose.connect(uri);
+  try {
+    await mongoose.connect(uri);
+  } catch (err) {
+    if (err?.code === 8000 || /bad auth/i.test(err?.message || '')) {
+      const m = String(uri).match(/^mongodb(?:\+srv)?:\/\/([^:]+):([^@]+)@([^/?]+)/i);
+      const user = m ? m[1] : '(unknown)';
+      const pass = m ? m[2] : '';
+      const host = m ? m[3] : '(unknown)';
+      const hints = [];
+      if (/[<>]/.test(pass)) hints.push('remove < > around password');
+      if (/\s/.test(pass)) hints.push('remove spaces in password');
+      console.error(`[mongodb] Auth failed for user="${user}" host="${host}". Check Atlas -> Database Access.${hints.length ? ' Hint: ' + hints.join(', ') : ''}`);
+    }
+    throw err;
+  }
   const safeUri = String(uri).replace(/\/\/[^/@]+@/, '//***:***@');
   console.log(`[mongodb] Connected to ${safeUri}`);
   return mongoose.connection;
