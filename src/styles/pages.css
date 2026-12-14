@@ -3510,6 +3510,27 @@ a.contact-card:hover {
 }
 
 @media (max-width: 640px) {
+  .pagination button {
+    min-width: 42px;
+    height: 42px;
+  }
+  .form-card,
+  .tool-result,
+  .aside-card,
+  .order-summary {
+    padding: 18px 16px;
+    border-radius: 14px;
+  }
+  .form-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .auth-card {
+    padding: 22px 16px;
+  }
+  .dash-card {
+    padding: 16px 14px;
+  }
   .table-swipe {
     display: block;
     margin: -6px 0 10px;
@@ -3704,6 +3725,10 @@ a.contact-card:hover {
 }
 
 @media (max-width: 420px) {
+  .phone-input select {
+    width: 96px;
+    padding-right: 28px;
+  }
   .coupon-form {
     flex-wrap: wrap;
   }
@@ -3716,6 +3741,12 @@ a.contact-card:hover {
   }
   .filter-bar select {
     flex-basis: 100%;
+  }
+}
+
+@media (hover: none) {
+  .dash-stat:hover {
+    transform: none;
   }
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FaRegFileAlt,
   FaUserGraduate,
@@ -17,10 +17,10 @@ import {
 } from 'react-icons/fa';
 import { heroSlides } from '../data/siteData.js';
 import useInView from '../hooks/useInView.js';
+import useSwipe from '../hooks/useSwipe.js';
 import { PhotoBadge } from './common.jsx';
 import PriceCalculator from './PriceCalculator.jsx';
 import { Link } from '../lib/navigation.jsx';
-
 
 const pointIcons = {
   plag: FaRegFileAlt,
@@ -49,9 +49,9 @@ export default function Hero({ onMoreDiscounts }) {
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [cardRef, onScreen] = useInView({ rootMargin: '0px' });
-  const dragStart = useRef(null);
   const count = heroSlides.length;
   const go = (dir) => setIndex((i) => (i + dir + count) % count);
+  const { swipeHandlers, resetSwipe } = useSwipe(go);
 
   // Autoplay only while the banner is visible and not hovered.
   useEffect(() => {
@@ -67,16 +67,11 @@ export default function Hero({ onMoreDiscounts }) {
           ref={cardRef}
           className={`hero-card${onScreen ? '' : ' is-paused'}`}
           onMouseEnter={() => setPaused(true)}
-          onMouseLeave={() => setPaused(false)}
-          onPointerDown={(e) => {
-            dragStart.current = e.clientX;
+          onMouseLeave={() => {
+            setPaused(false);
+            resetSwipe();
           }}
-          onPointerUp={(e) => {
-            if (dragStart.current === null) return;
-            const dx = e.clientX - dragStart.current;
-            dragStart.current = null;
-            if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
-          }}
+          {...swipeHandlers}
         >
           <div className="hero-track" style={{ transform: `translateX(-${index * 100}%)` }}>
             {heroSlides.map((slide, i) => {

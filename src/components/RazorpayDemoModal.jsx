@@ -44,8 +44,7 @@ export default function RazorpayDemoModal({ session, onSuccess, onCancel }) {
         position: 'fixed',
         inset: 0,
         zIndex: 1200,
-        background: 'rgba(15, 23, 42, 0.65)',
-        backdropFilter: 'blur(4px)',
+        background: 'rgba(15, 23, 42, 0.72)',
         display: 'grid',
         placeItems: 'center',
         padding: '16px',
@@ -171,10 +170,10 @@ export default function RazorpayDemoModal({ session, onSuccess, onCancel }) {
                   value={upiId}
                   onChange={(e) => setUpiId(e.target.value)}
                   style={{
-                    padding: '8px 10px',
+                    padding: '10px 12px',
                     borderRadius: '8px',
                     border: '1px solid #cbd5e1',
-                    fontSize: '13.5px',
+                    fontSize: '16px',
                     background: '#fff',
                   }}
                 />

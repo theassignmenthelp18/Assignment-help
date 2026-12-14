@@ -42,6 +42,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  overflow-x: clip;
 }
 
 body {
@@ -50,6 +51,19 @@ body {
   color: var(--a-text);
   font: 400 14px/1.5 var(--a-font);
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+a,
+button,
+input,
+select,
+textarea,
+label,
+summary,
+[role='button'] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 h1,
@@ -259,16 +273,20 @@ code {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .a-side {
   position: sticky;
   top: 0;
   height: 100vh;
+  height: 100dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   background: var(--a-side);
   color: var(--a-side-text);
-  padding: 16px 12px 24px;
+  padding: 16px 12px calc(24px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -1108,6 +1126,7 @@ small.a-hint {
 .a-dialog {
   width: min(540px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
   padding: 0;
   border: 0;
   border-radius: 14px;
@@ -1136,7 +1155,9 @@ small.a-hint {
 .a-dialog-body {
   padding: 18px 20px 20px;
   max-height: calc(100vh - 130px);
+  max-height: calc(100dvh - 130px);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .a-dialog-actions {
   display: flex;
@@ -1861,7 +1882,8 @@ small.a-hint {
   display: grid;
   place-items: center;
   min-height: 100vh;
-  padding: 24px 16px;
+  min-height: 100dvh;
+  padding: 24px 16px calc(24px + env(safe-area-inset-bottom, 0px));
   background: var(--a-side);
 }
 .a-login-card,
@@ -1939,16 +1961,20 @@ small.a-hint {
     inset: 0 auto 0 0;
     z-index: 60;
     width: min(280px, 86vw);
+    will-change: transform;
     transform: translateX(-100%);
-    transition: transform 0.2s ease;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.24s;
     visibility: hidden;
   }
   .menu-open .a-side {
     transform: none;
     visibility: visible;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
   }
   .a-side-close {
     display: inline-flex;
+    min-width: 40px;
+    min-height: 40px;
   }
   .a-overlay {
     position: fixed;
@@ -1961,16 +1987,20 @@ small.a-hint {
   }
   .a-menu-btn {
     display: inline-flex;
+    min-width: 42px;
+    min-height: 42px;
   }
   .a-grid-2,
   .a-chart-grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
   .a-top {
-    padding: 0 16px;
+    padding: 0 14px;
+    background: #fff;
+    backdrop-filter: none;
   }
   .a-main {
-    padding: 20px 16px 48px;
+    padding: 18px 14px calc(48px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -2097,7 +2127,7 @@ small.a-hint {
   .a-toasts {
     left: 16px;
     right: 16px;
-    bottom: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
   .a-toast {
     max-width: none;
@@ -2120,8 +2150,9 @@ small.a-hint {
   }
   .a-modal {
     width: calc(100vw - 24px);
-    max-height: 90dvh;
+    max-height: calc(90dvh - env(safe-area-inset-bottom, 0px));
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 18px;
   }
   .a-login-card {

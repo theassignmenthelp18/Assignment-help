@@ -1,6 +1,7 @@
-import { Children, useCallback, useEffect, useRef, useState } from 'react';
+import { Children, useCallback, useEffect, useState } from 'react';
 import { FaChevronLeft, FaChevronRight } from 'react-icons/fa';
 import useInView from '../hooks/useInView.js';
+import useSwipe from '../hooks/useSwipe.js';
 import { useHydrated } from '../lib/ssr.js';
 
 /* Picks how many slides to show from a { minWidth: count } map, e.g. { 0: 1, 640: 2, 1000: 3 }. */
@@ -59,11 +60,10 @@ export default function Carousel({
 }) {
   const slides = Children.toArray(children);
   const visible = Math.min(usePerView(perView), slides.length);
+  const [rootRef, onScreen] = useInView();
   const maxIndex = Math.max(0, slides.length - visible);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
-  const [rootRef, onScreen] = useInView();
-  const dragStart = useRef(null);
 
   // Keep the index valid when the number of visible slides changes.
   useEffect(() => {
@@ -82,21 +82,13 @@ export default function Carousel({
     [maxIndex]
   );
 
+  const { swipeHandlers, resetSwipe } = useSwipe(go);
+
   useEffect(() => {
     if (!autoplay || paused || !onScreen || maxIndex === 0) return undefined;
     const id = setInterval(() => go(1), autoplay);
     return () => clearInterval(id);
   }, [autoplay, paused, onScreen, maxIndex, go]);
-
-  const onPointerDown = (e) => {
-    dragStart.current = e.clientX;
-  };
-  const onPointerUp = (e) => {
-    if (dragStart.current === null) return;
-    const dx = e.clientX - dragStart.current;
-    dragStart.current = null;
-    if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
-  };
 
   return (
     <div
@@ -108,10 +100,10 @@ export default function Carousel({
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => {
         setPaused(false);
-        dragStart.current = null;
+        resetSwipe();
       }}
     >
-      <div className="carousel-viewport" onPointerDown={onPointerDown} onPointerUp={onPointerUp}>
+      <div className="carousel-viewport" {...swipeHandlers}>
         <div
           className="carousel-track"
           style={{ '--per': visible, '--gap': `${gap}px`, '--i': index }}
