@@ -120,9 +120,6 @@ export default function Shell() {
             <FaBars aria-hidden="true" />
           </button>
           <div className="a-top-spacer" />
-          <a className="a-btn a-btn-ghost" href="/" target="_blank" rel="noopener">
-            <FaExternalLinkAlt aria-hidden="true" /> <span className="a-hide-sm">View website</span>
-          </a>
           <div className="a-user">
             <span className="a-avatar" aria-hidden="true">
               {(user.name || 'S').trim().charAt(0).toUpperCase()}
