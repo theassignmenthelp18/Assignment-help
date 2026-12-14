@@ -256,9 +256,15 @@ function Drawer({ open, onClose, user }) {
         </ul>
         <div className="drawer-actions">
           {user ? (
-            <Link to="/dashboard" className="btn btn-primary btn-sq" onClick={onClose}>
-              My Account
-            </Link>
+            user.role === 'admin' ? (
+              <a href="/admin" className="btn btn-primary btn-sq" onClick={onClose}>
+                Admin Panel
+              </a>
+            ) : (
+              <Link to="/dashboard" className="btn btn-primary btn-sq" onClick={onClose}>
+                My Account
+              </Link>
+            )
           ) : (
             <Link to="/login" className="btn btn-primary btn-sq" onClick={onClose}>
               Login
@@ -310,9 +316,15 @@ export default function Navbar() {
             Order Now
           </Link>
           {user ? (
-            <Link to="/dashboard" className="btn btn-primary btn-sq hide-sm account-btn">
-              <FaUserCircle aria-hidden="true" /> {(user.name || 'Account').split(' ')[0]}
-            </Link>
+            user.role === 'admin' ? (
+              <a href="/admin" className="btn btn-primary btn-sq hide-sm account-btn">
+                <FaUserCircle aria-hidden="true" /> Admin Panel
+              </a>
+            ) : (
+              <Link to="/dashboard" className="btn btn-primary btn-sq hide-sm account-btn">
+                <FaUserCircle aria-hidden="true" /> {(user.name || 'Account').split(' ')[0]}
+              </Link>
+            )
           ) : (
             <Link to="/login" className="btn btn-primary btn-sq hide-sm">
               Login

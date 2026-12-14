@@ -48,8 +48,8 @@ export default function LoginPage() {
     setStep(exists ? 'password' : 'register');
   });
   const doLogin = run(async () => {
-    await login({ email: form.email, password: form.password });
-    goTo(next, { replace: true });
+    const me = await login({ email: form.email, password: form.password });
+    goTo(me?.role === 'admin' && next === '/dashboard' ? '/admin' : next, { replace: true });
   });
   const doRegister = run(async () => {
     await register({ name: form.name, email: form.email, countryCode: form.countryCode, phone: form.phone, password: form.password });

@@ -1,8 +1,9 @@
 import { Outlet } from 'react-router-dom';
-import { Link, NavLink } from '../../lib/navigation.jsx';
+import { Link, NavLink, Redirect } from '../../lib/navigation.jsx';
 import { FaThLarge, FaClipboardList, FaWallet, FaUserCog, FaSignOutAlt, FaPlus, FaUserShield } from 'react-icons/fa';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { formatINR } from '../../lib/format.js';
+import { Loader } from '../../components/ui.jsx';
 
 const LINKS = [
   { to: '/dashboard', label: 'Overview', icon: FaThLarge, end: true },
@@ -14,6 +15,13 @@ const LINKS = [
 // Customer panel frame (replaces the original's customerpanel area).
 export default function DashboardLayout() {
   const { user, logout } = useAuth();
+  if (user?.role === 'admin') {
+    return (
+      <Redirect to="/admin">
+        <Loader block label="Opening staff panel…" />
+      </Redirect>
+    );
+  }
   const initial = (user.name || user.email || 'S').trim().charAt(0).toUpperCase();
 
   const signOut = () => logout('/');
