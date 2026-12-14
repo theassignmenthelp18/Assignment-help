@@ -7,11 +7,11 @@ import mongoose from 'mongoose';
 import { config, absoluteUrl } from './config.js';
 import { ApiError } from './http.js';
 import { sha256 } from './security.js';
-import { paiseToInr, inrToPaise, isVerifiedOwner, effectiveRole } from './auth.js';
+import { paiseToInr, inrToPaise, isVerifiedOwner, effectiveRole, invalidateUserCache } from './auth.js';
 import { sendEmail, emailCustomer } from './notify.js';
 import { saveUploads, sendDownload } from './files.js';
 import { ORDER_STATUSES, STATUS_MESSAGES, orderJson, orderByCode, addMessage, markPaid } from './orders.js';
-import { couponJson, couponInput, AUDIENCES } from './coupons.js';
+import { couponJson, couponInput, AUDIENCES, invalidateCouponCache } from './coupons.js';
 import { writerJson, writerInput } from './writers.js';
 import { audit, auditRows } from './audit.js';
 import { now, isoIn, text, requireText, paginate, toCsv, HOUR, DAY, isEmail, normEmail } from './util.js';
@@ -549,6 +549,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       const name = requireText(c.body.name, 'Please enter a name.', 100);
       if (name !== user.name) {
         await User.updateOne({ id: user.id }, { $set: { name } });
+        invalidateUserCache(user.id);
         await audit(admin, 'customer.update', 'customer', user.id, `Renamed ${user.name} to ${name}`);
       }
     }
@@ -559,6 +560,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       if (disable !== Boolean(user.disabled_at)) {
         await User.updateOne({ id: user.id }, { $set: { disabled_at: disable ? now() : null } });
         if (disable) await Session.deleteMany({ user_id: user.id });
+        invalidateUserCache(user.id, { revokeAll: disable });
         await audit(admin, disable ? 'customer.disable' : 'customer.enable', 'customer', user.id, `${disable ? 'Disabled' : 'Re-enabled'} account ${user.email || user.name}`);
       }
     }
@@ -574,6 +576,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     if (type === 'debit' && amount > user.wallet_paise) throw new ApiError('That is more than the wallet balance.', 400);
     const note = requireText(c.body.note, 'Please add a note (the customer sees it).', 200);
     await User.updateOne({ id: user.id }, { $inc: { wallet_paise: type === 'credit' ? amount : -amount } });
+    invalidateUserCache(user.id);
     await WalletTransaction.create({
       id: await nextId('wallet_transactions'),
       user_id: user.id,
@@ -627,6 +630,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     if (!user) throw new ApiError('There is no account with this email yet. Ask them to register on the website first.', 404);
     if (effectiveRole(user) === 'admin') throw new ApiError('This account already has staff access.', 400);
     await User.updateOne({ id: user.id }, { $set: { role: 'admin' } });
+    invalidateUserCache(user.id);
     await audit(admin, 'staff.add', 'customer', user.id, `Gave staff access to ${email}`);
     return { ok: true };
   });
@@ -638,6 +642,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     if (isVerifiedOwner(user)) throw new ApiError('Owners are set in ADMIN_EMAILS on the server and cannot be removed here.', 400);
     await User.updateOne({ id: user.id }, { $set: { role: 'customer' } });
     await Session.deleteMany({ user_id: user.id });
+    invalidateUserCache(user.id, { revokeAll: true });
     await audit(admin, 'staff.remove', 'customer', user.id, `Removed staff access from ${user.email || user.name}`);
     return { ok: true };
   });
@@ -818,6 +823,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       updated_at: now(),
     });
     await audit(admin, 'coupon.create', 'coupon', id, `Created coupon ${v.code} (${v.percent}% off)`);
+    invalidateCouponCache(v.code);
     publicChanged();
     return couponJson(created.toObject());
   });
@@ -850,6 +856,8 @@ export function registerAdminRoutes({ add, publicChanged }) {
       { returnDocument: 'after' }
     ).lean();
     await audit(admin, 'coupon.update', 'coupon', existing.id, `Updated coupon ${v.code}${v.active ? '' : ' (switched off)'}`);
+    invalidateCouponCache(existing.code);
+    if (v.code !== existing.code) invalidateCouponCache(v.code);
     publicChanged();
     return couponJson(updated);
   });
@@ -860,6 +868,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     if (!existing) throw new ApiError('Coupon not found.', 404);
     await Coupon.deleteOne({ id: existing.id });
     await audit(admin, 'coupon.delete', 'coupon', existing.id, `Deleted coupon ${existing.code}`);
+    invalidateCouponCache(existing.code);
     publicChanged();
     return { ok: true };
   });

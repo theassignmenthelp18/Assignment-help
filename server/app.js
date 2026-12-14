@@ -2,8 +2,9 @@
 // and by the dev server (vite.config.js), so both run exactly the same code.
 import { config } from './config.js';
 import { connectMongo, Meta, User, nextId } from './models.js';
+import { verifyRedisConnection, flushRedisWrites } from './redis.js';
 import { createApi } from './api.js';
-import { hashPassword } from './auth.js';
+import { hashPassword, invalidateUserCache } from './auth.js';
 import { seedCoupons } from './coupons.js';
 import { seedWriters } from './writers.js';
 
@@ -29,6 +30,7 @@ async function bootstrapAdmin() {
       { id: existing.id },
       { $set: { role: 'admin', password_hash: existing.password_hash || (await hashPassword(password)), email_verified_at: existing.email_verified_at || at, disabled_at: null } }
     );
+    invalidateUserCache(existing.id);
   }
 }
 
@@ -49,11 +51,11 @@ async function seedOnce() {
 export async function createApp() {
   if (!globalThis.__iahMongoReady) {
     globalThis.__iahMongoReady = (async () => {
-      await connectMongo(config.mongoUri);
+      await Promise.all([connectMongo(config.mongoUri), verifyRedisConnection()]);
       await seedOnce();
       return true;
     })();
   }
   await globalThis.__iahMongoReady;
-  return { api: createApi() };
+  return { api: createApi(), flushRedisWrites };
 }

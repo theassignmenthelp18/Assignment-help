@@ -7,9 +7,12 @@ import { ApiError, createRouter, readBody, parseJson, parseMultipart, sendJson, 
 import {
   clientIp,
   rateLimit,
+  rateLimitAsync,
+  countLimitAsync,
   clearRateLimit,
   recordStrike,
   assertIpNotBanned,
+  assertIpNotBannedAsync,
   checkAutomationAgent,
   checkRequestSafety,
   hmac,
@@ -24,6 +27,8 @@ import {
   destroySession,
   sessionUser,
   revokeOtherSessions,
+  invalidateUserCache,
+  warmUserCache,
   publicUser,
   paiseToInr,
   inrToPaise,
@@ -38,6 +43,7 @@ import { ORDER_STATUSES, orderJson, orderByCode, addMessage, markPaid } from './
 import { validateCoupon, publicOffers } from './coupons.js';
 import { activeWriters, writerBySlug } from './writers.js';
 import { registerAdminRoutes } from './admin.js';
+import { redis, cachedData, invalidatePublicData } from './redis.js';
 import { runTool, UNAVAILABLE_TOOLS } from './tools.js';
 import {
   User,
@@ -73,11 +79,24 @@ function newCaptcha() {
   return { token: `${id}.${exp}.${hmac(`captcha.${id}.${exp}.${a + b}`)}`, question: `What is ${a} + ${b}?` };
 }
 
-function checkCaptcha(token, answer) {
+async function checkCaptcha(token, answer) {
   const [id, exp, sig] = String(token || '').split('.');
-  if (!id || !sig || !(Number(exp) > Date.now()) || usedCaptchas.has(id)) throw new ApiError('The security check expired. Please try again.', 400);
+  if (!id || !sig || !(Number(exp) > Date.now()) || usedCaptchas.has(id)) {
+    throw new ApiError('The security check expired. Please try again.', 400);
+  }
+  if (!safeEqual(hmac(`captcha.${id}.${exp}.${Number(answer)}`), sig)) {
+    usedCaptchas.set(id, Number(exp));
+    throw new ApiError('The security answer is not right. Please try again.', 400);
+  }
   usedCaptchas.set(id, Number(exp));
-  if (!safeEqual(hmac(`captcha.${id}.${exp}.${Number(answer)}`), sig)) throw new ApiError('The security answer is not right. Please try again.', 400);
+  if (redis) {
+    try {
+      const ok = await redis.set(`iah:captcha:${id}`, 1, { nx: true, ex: 600 });
+      if (ok === null) throw new ApiError('The security check expired. Please try again.', 400);
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+    }
+  }
 }
 
 /* ------------------------------------------------------------ mobile codes */
@@ -86,8 +105,8 @@ const codeHash = (code) => sha256(`${config.secret}:otp:${code}`);
 
 async function sendCode({ purpose, countryCode, phone, userId = null, ip }) {
   if (!config.smsReady) throw new ApiError('Mobile verification is not available yet. Please use your email instead.', 503);
-  rateLimit(`otp:${countryCode}${phone}`, 3, 10 * 60e3, 'Too many codes requested for this number. Please wait 10 minutes.');
-  rateLimit(`otp-ip:${ip}`, 10, HOUR, 'Too many codes requested. Please try again later.');
+  await rateLimitAsync(`otp:${countryCode}${phone}`, 3, 10 * 60e3, 'Too many codes requested for this number. Please wait 10 minutes.');
+  await rateLimitAsync(`otp-ip:${ip}`, 10, HOUR, 'Too many codes requested. Please try again later.');
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
   await OtpCode.deleteMany({ country_code: countryCode, phone, purpose });
   await OtpCode.create({
@@ -135,8 +154,11 @@ export function createApi() {
   const router = createRouter();
   const { add } = router;
   const changeListeners = new Set();
-  const publicChanged = () => changeListeners.forEach((fn) => fn());
-  const leadLimit = (c, type) => rateLimit(`lead:${type}:${c.ip}`, 10, HOUR, 'You have sent this form several times. Please try again later.');
+  const publicChanged = () => {
+    invalidatePublicData();
+    changeListeners.forEach((fn) => fn());
+  };
+  const leadLimit = (c, type) => rateLimitAsync(`lead:${type}:${c.ip}`, 10, HOUR, 'You have sent this form several times. Please try again later.');
 
   async function saveLead(c, type, fields) {
     await Lead.create({
@@ -212,29 +234,29 @@ export function createApi() {
 
   /* ---------- auth ---------- */
   add('POST', '/auth/check-email', async (c) => {
-    rateLimit(`check-email:${c.ip}`, 30, 10 * 60e3);
+    await rateLimitAsync(`check-email:${c.ip}`, 30, 10 * 60e3);
     const email = normEmail(c.body.email);
     if (!isEmail(email)) throw new ApiError('Please enter a valid email address.', 400);
     return { exists: Boolean(await User.findOne({ email }).select('id').lean()) };
   });
   add('POST', '/auth/login', async (c) => {
     const email = normEmail(c.body.email);
-    rateLimit(`login:${c.ip}`, 20, 15 * 60e3, 'Too many login attempts. Please wait 15 minutes.');
-    rateLimit(`login:${email}`, 10, 15 * 60e3, 'Too many login attempts. Please wait 15 minutes.');
+    await rateLimitAsync(`login:${c.ip}`, 20, 15 * 60e3, 'Too many login attempts. Please wait 15 minutes.');
+    await rateLimitAsync(`login:${email}`, 10, 15 * 60e3, 'Too many login attempts. Please wait 15 minutes.');
     const user = email ? await User.findOne({ email }).lean() : null;
     if (!user || !(await verifyPassword(c.body.password || '', user.password_hash))) {
-      rateLimit(`login-fail:${email}:${c.ip}`, 5, 15 * 60e3, 'Account login temporarily locked due to repeated failed attempts. Try again in 15 minutes.');
+      await countLimitAsync(`login-fail:${email}:${c.ip}`, 5, 15 * 60e3, 'Account login temporarily locked due to repeated failed attempts. Try again in 15 minutes.');
       recordStrike(c.ip, 2);
       throw new ApiError('Incorrect email or password.', 401);
     }
     if (user.disabled_at) throw new ApiError('This account has been disabled. Please contact our support team.', 403);
     clearRateLimit(`login-fail:${email}:${c.ip}`);
     await User.updateOne({ id: user.id }, { $set: { last_login_at: now() } });
-    await createSession(c.req, c.res, user.id);
+    await createSession(c.req, c.res, user.id, user);
     return { user: publicUser(user) };
   });
   add('POST', '/auth/register', async (c) => {
-    rateLimit(`register:${c.ip}`, 10, HOUR, 'Too many accounts created from this network. Please try again later.');
+    await rateLimitAsync(`register:${c.ip}`, 10, HOUR, 'Too many accounts created from this network. Please try again later.');
     const name = requireText(c.body.name, 'Please enter your name.', 100);
     const email = normEmail(c.body.email);
     if (!isEmail(email)) throw new ApiError('Please enter a valid email address.', 400);
@@ -254,15 +276,16 @@ export function createApi() {
       created_at: ts,
       last_login_at: ts,
     });
-    await createSession(c.req, c.res, id);
-    return { user: publicUser(created.toObject()) };
+    const createdObj = created.toObject();
+    await createSession(c.req, c.res, id, createdObj);
+    return { user: publicUser(createdObj) };
   });
   add('POST', '/auth/otp/send', async (c) => {
     const { countryCode, phone } = requirePhone(c.body.countryCode, c.body.phone);
     return sendCode({ purpose: 'login', countryCode, phone, ip: c.ip });
   });
   add('POST', '/auth/otp/verify', async (c) => {
-    rateLimit(`otp-verify:${c.ip}`, 15, 15 * 60e3, 'Too many verification attempts. Please wait 15 minutes.');
+    await rateLimitAsync(`otp-verify:${c.ip}`, 15, 15 * 60e3, 'Too many verification attempts. Please wait 15 minutes.');
     const { countryCode, phone } = requirePhone(c.body.countryCode, c.body.phone);
     await checkCode({ purpose: 'login', countryCode, phone, code: c.body.code });
     let user = await User.findOne({ country_code: countryCode, phone, phone_verified: 1 }).lean();
@@ -281,12 +304,12 @@ export function createApi() {
     }
     if (user.disabled_at) throw new ApiError('This account has been disabled. Please contact our support team.', 403);
     await User.updateOne({ id: user.id }, { $set: { last_login_at: now() } });
-    await createSession(c.req, c.res, user.id);
+    await createSession(c.req, c.res, user.id, user);
     return { user: publicUser(user) };
   });
   add('POST', '/auth/forgot-password', async (c) => {
     if (!config.mailReady) throw new ApiError('Password reset by email is not available yet. Please contact our support team.', 503);
-    rateLimit(`forgot:${c.ip}`, 5, HOUR, 'Too many reset requests. Please try again later.');
+    await rateLimitAsync(`forgot:${c.ip}`, 5, HOUR, 'Too many reset requests. Please try again later.');
     const email = normEmail(c.body.email);
     if (!isEmail(email)) throw new ApiError('Please enter a valid email address.', 400);
     const user = await User.findOne({ email }).lean();
@@ -307,7 +330,7 @@ export function createApi() {
     return { message: 'If an account exists for this email, we have sent a password reset link.' };
   });
   add('POST', '/auth/reset-password', async (c) => {
-    rateLimit(`reset-pw:${c.ip}`, 10, 15 * 60e3, 'Too many password reset attempts. Please wait 15 minutes.');
+    await rateLimitAsync(`reset-pw:${c.ip}`, 10, 15 * 60e3, 'Too many password reset attempts. Please wait 15 minutes.');
     checkPasswordStrength(c.body.password);
     const row = await PasswordReset.findOne({ token_hash: sha256(text(c.body.token, 200)) }).lean();
     if (!row || row.used_at || row.expires_at < now()) throw new ApiError('This reset link is invalid or has expired. Please request a new one.', 400);
@@ -320,12 +343,16 @@ export function createApi() {
     );
     await PasswordReset.updateOne({ token_hash: row.token_hash }, { $set: { used_at: ts } });
     await Session.deleteMany({ user_id: row.user_id });
+    invalidateUserCache(row.user_id, { revokeAll: true });
     return { message: 'Your password has been changed. You can now log in.' };
   });
   add('POST', '/auth/change-password', async (c) => {
-    rateLimit(`change-pw:${c.ip}`, 10, 15 * 60e3, 'Too many password change attempts. Please wait 15 minutes.');
+    await rateLimitAsync(`change-pw:${c.ip}`, 10, 15 * 60e3, 'Too many password change attempts. Please wait 15 minutes.');
     const user = c.requireUser();
-    if (user.password_hash && !(await verifyPassword(c.body.currentPassword || '', user.password_hash))) throw new ApiError('Your current password is not right.', 400);
+    const authRow = await User.findOne({ id: user.id }).select('password_hash').lean();
+    if (authRow?.password_hash && !(await verifyPassword(c.body.currentPassword || '', authRow.password_hash))) {
+      throw new ApiError('Your current password is not right.', 400);
+    }
     checkPasswordStrength(c.body.newPassword);
     await User.updateOne({ id: user.id }, { $set: { password_hash: await hashPassword(c.body.newPassword) } });
     await revokeOtherSessions(c.req, user.id);
@@ -352,6 +379,7 @@ export function createApi() {
       { $set: { name, country_code: countryCode, phone, phone_verified: verified } },
       { returnDocument: 'after' }
     ).lean();
+    warmUserCache(updated);
     return publicUser(updated);
   });
   add('POST', '/users/me/phone', async (c) => {
@@ -381,6 +409,7 @@ export function createApi() {
       bonus = BONUS;
     }
     const fresh = await User.findOne({ id: user.id }).lean();
+    warmUserCache(fresh);
     return { user: publicUser(fresh), bonus: paiseToInr(bonus) };
   });
   add('GET', '/wallet', async (c) => {
@@ -393,7 +422,7 @@ export function createApi() {
   /* ---------- orders ---------- */
   add('POST', '/orders', async (c) => {
     const user = c.requireUser();
-    rateLimit(`order:${user.id}`, 20, HOUR, 'You have created many orders in a short time. Please try again later.');
+    await rateLimitAsync(`order:${user.id}`, 20, HOUR, 'You have created many orders in a short time. Please try again later.');
     const service = requireText(c.body.service, 'Please choose a service.', 100);
     if (!calculator.services.some((s) => s.label === service)) throw new ApiError('Please choose a valid service.', 400);
     const urgency = calculator.urgency.some((u) => u.label === c.body.urgency) ? c.body.urgency : '10 Days';
@@ -501,7 +530,7 @@ export function createApi() {
   });
   add('POST', '/orders/:id/messages', async (c) => {
     const { user, order } = await ownOrder(c);
-    rateLimit(`msg:${user.id}`, 30, HOUR, 'You have sent many messages. Please wait a little before sending more.');
+    await rateLimitAsync(`msg:${user.id}`, 30, HOUR, 'You have sent many messages. Please wait a little before sending more.');
     const message = requireText(c.body.text, 'Please type a message.', 2000);
     await addMessage(order.id, 'customer', message, user.id);
     notifyStaff(`Message on ${order.code}`, [`${user.name}: ${message}`]);
@@ -740,39 +769,39 @@ export function createApi() {
 
   /* ---------- leads and contact ---------- */
   add('POST', '/leads/callback', async (c) => {
-    leadLimit(c, 'callback');
+    await leadLimit(c, 'callback');
     const name = requireText(c.body.name, 'Please enter your name.', 100);
     const phone = requirePhone(c.body.countryCode, c.body.phone);
-    checkCaptcha(c.body.captchaToken, c.body.captchaAnswer);
+    await checkCaptcha(c.body.captchaToken, c.body.captchaAnswer);
     await saveLead(c, 'callback', { name, ...phone });
     return { message: 'Thank you! One of our experts will call you shortly.' };
   });
   add('POST', '/leads/click-to-call', async (c) => {
-    leadLimit(c, 'call');
+    await leadLimit(c, 'call');
     const phone = requirePhone(c.body.countryCode, c.body.phone);
     await saveLead(c, 'call', { ...phone });
     return { status: 'requested', message: `Thanks! Our team will call you on ${phone.countryCode} ${phone.phone} in a few minutes.` };
   });
   add('POST', '/leads/whatsapp', async (c) => {
-    leadLimit(c, 'whatsapp');
+    await leadLimit(c, 'whatsapp');
     const phone = requirePhone(c.body.countryCode, c.body.phone);
     await saveLead(c, 'whatsapp', { ...phone, message: text(c.body.message, 500) });
     return { message: "Thank you! We will contact you on WhatsApp as soon as we're available." };
   });
   add('POST', '/leads/offer', async (c) => {
-    leadLimit(c, 'offer');
+    await leadLimit(c, 'offer');
     const name = requireText(c.body.name, 'Please enter your name.', 100);
     const phone = requirePhone(c.body.countryCode, c.body.phone);
     await saveLead(c, 'offer', { name, ...phone, details: { whatsappOptIn: Boolean(c.body.whatsappOptIn) } });
     return { message: 'You are in! Use code INSTANT25 at checkout to claim your discount.' };
   });
   add('POST', '/contact', async (c) => {
-    leadLimit(c, 'contact');
+    await leadLimit(c, 'contact');
     const name = requireText(c.body.name, 'Please enter your name.', 100);
     const email = normEmail(c.body.email);
     if (!isEmail(email)) throw new ApiError('Please enter a valid email address.', 400);
     const message = requireText(c.body.message, 'Please write a message.', 5000);
-    checkCaptcha(c.body.captchaToken, c.body.captchaAnswer);
+    await checkCaptcha(c.body.captchaToken, c.body.captchaAnswer);
     await saveLead(c, 'contact', { name, email, phone: text(c.body.phone, 30), subject: text(c.body.subject, 200), message });
     return { message: 'Thanks for getting in touch! We will reply within a few hours.' };
   });
@@ -798,7 +827,7 @@ export function createApi() {
     return writer;
   });
   add('POST', '/writers/:slug/hire', async (c) => {
-    leadLimit(c, 'hire');
+    await leadLimit(c, 'hire');
     const writer = await writerBySlug(c.params.slug);
     if (!writer) throw new ApiError('Writer not found.', 404);
     const details = requireText(c.body.details, 'Please describe your task.', 3000);
@@ -877,27 +906,40 @@ export function createApi() {
   });
 
   /* ---------- reviews (only real, approved reviews are shown) ---------- */
-  add('GET', '/reviews/summary', async () => {
-    const agg = await Review.aggregate([
-      { $match: { status: 'approved' } },
-      { $group: { _id: '$rating', n: { $sum: 1 } } },
-    ]);
-    const total = agg.reduce((s, r) => s + r.n, 0);
-    const sum = agg.reduce((s, r) => s + r._id * r.n, 0);
-    return {
-      average: total ? round2(sum / total) : 0,
-      total,
-      distribution: [5, 4, 3, 2, 1].map((stars) => ({ stars, count: agg.find((r) => r._id === stars)?.n || 0 })),
-    };
-  });
+  add('GET', '/reviews/summary', () =>
+    cachedData(
+      'reviews:summary',
+      async () => {
+        const agg = await Review.aggregate([
+          { $match: { status: 'approved' } },
+          { $group: { _id: '$rating', n: { $sum: 1 } } },
+        ]);
+        const total = agg.reduce((s, r) => s + r.n, 0);
+        const sum = agg.reduce((s, r) => s + r._id * r.n, 0);
+        return {
+          average: total ? round2(sum / total) : 0,
+          total,
+          distribution: [5, 4, 3, 2, 1].map((stars) => ({ stars, count: agg.find((r) => r._id === stars)?.n || 0 })),
+        };
+      },
+      { l1TtlMs: 30_000, staleTtlMs: 120_000, redisTtlSec: 600, versioned: true }
+    )
+  );
   add('GET', '/reviews', async (c) => {
     const rating = Number(c.query.rating) || 0;
-    const filter = rating ? { status: 'approved', rating } : { status: 'approved' };
-    const rows = await Review.find(filter).sort({ id: -1 }).lean();
-    return paginate(rows.map(reviewJson), c.query.page, 9);
+    const all = await cachedData(
+      'reviews:approved',
+      async () => {
+        const rows = await Review.find({ status: 'approved' }).sort({ id: -1 }).limit(500).lean();
+        return rows.map(reviewJson);
+      },
+      { l1TtlMs: 30_000, staleTtlMs: 120_000, redisTtlSec: 600, versioned: true }
+    );
+    const list = rating ? all.filter((r) => r.rating === rating) : all;
+    return paginate(list, c.query.page, 9);
   });
   add('POST', '/reviews', async (c) => {
-    rateLimit(`review:${c.ip}`, 3, HOUR, 'Thanks! You have already sent reviews recently.');
+    await rateLimitAsync(`review:${c.ip}`, 3, HOUR, 'Thanks! You have already sent reviews recently.');
     const name = requireText(c.body.name, 'Please enter your name.', 80);
     const rating = Number(c.body.rating);
     if (!(rating >= 1 && rating <= 5)) throw new ApiError('Please choose a star rating.', 400);
@@ -933,8 +975,8 @@ export function createApi() {
     }));
     return { query: text(c.query.q, 200), results: searchSite(text(c.query.q, 200), writerItems) };
   });
-  add('POST', '/tools/:tool', (c) => {
-    rateLimit(`tool:${c.ip}`, 30, 10 * 60e3, 'You have used the tools a lot in a short time. Please wait a few minutes.');
+  add('POST', '/tools/:tool', async (c) => {
+    await rateLimitAsync(`tool:${c.ip}`, 30, 10 * 60e3, 'You have used the tools a lot in a short time. Please wait a few minutes.');
     const input = Object.fromEntries(Object.entries(c.body || {}).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 20000) : v]));
     return runTool(c.params.tool, input);
   });
@@ -972,8 +1014,12 @@ export function createApi() {
   async function handle(req, res, pathname, query) {
     const ip = clientIp(req);
     try {
-      assertIpNotBanned(ip);
       const method = req.method === 'HEAD' ? 'GET' : req.method;
+      if (method !== 'GET' || pathname.startsWith('/admin') || pathname.startsWith('/auth')) {
+        await assertIpNotBannedAsync(ip);
+      } else {
+        assertIpNotBanned(ip);
+      }
       const match = router.match(method, pathname);
       if (!match) throw new ApiError('Not found.', 404);
       if (match.methodNotAllowed) throw new ApiError('Method not allowed.', 405);

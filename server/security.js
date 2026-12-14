@@ -2,6 +2,15 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { ApiError } from './http.js';
+import {
+  redis,
+  ratelimitRedis,
+  l1Read,
+  l1Write,
+  getRateLimiter,
+  incrClearableCounter,
+  delClearableCounter,
+} from './redis.js';
 
 export function clientIp(req) {
   if (config.trustProxy) {
@@ -40,8 +49,48 @@ export function rateLimit(key, limit, windowMs, message = 'Too many attempts. Pl
   if (bucket.count > limit) throw new ApiError(message, 429);
 }
 
+/**
+ * Distributed sliding-window rate limit backed by @upstash/ratelimit + ephemeralCache.
+ * Falls back transparently to the in-memory bucket if Redis is off or times out.
+ */
+export async function rateLimitAsync(
+  key,
+  limit,
+  windowMs,
+  message = 'Too many attempts. Please wait a few minutes and try again.'
+) {
+  const limiter = getRateLimiter(limit, windowMs);
+  if (!limiter) return rateLimit(key, limit, windowMs, message);
+  try {
+    const res = await limiter.limit(key);
+    if (res.reason === 'timeout') return rateLimit(key, limit, windowMs, message);
+    if (!res.success) throw new ApiError(message, 429);
+    return undefined;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    return rateLimit(key, limit, windowMs, message);
+  }
+}
+
+/**
+ * Distributed clearable counter (atomic INCR+EXPIRE Lua script, no SCAN on clear).
+ * Ideal for counters reset on success, such as failed login lockouts.
+ */
+export async function countLimitAsync(
+  key,
+  limit,
+  windowMs,
+  message = 'Too many attempts. Please wait a few minutes and try again.'
+) {
+  const count = await incrClearableCounter(key, windowMs / 1000);
+  if (count === null) return rateLimit(key, limit, windowMs, message);
+  if (count > limit) throw new ApiError(message, 429);
+  return undefined;
+}
+
 export function clearRateLimit(key) {
   buckets.delete(key);
+  delClearableCounter(key);
 }
 
 const isLoopback = (ip) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
@@ -59,6 +108,8 @@ export function recordStrike(ip, weight = 1) {
   if (entry.count >= 20) {
     bannedIps.set(ip, now + 15 * 60_000);
     strikes.delete(ip);
+    l1Write(`ban:${ip}`, 1, 30_000);
+    if (ratelimitRedis) void ratelimitRedis.set(`iah:ban:${ip}`, 1, { ex: 900 }).catch(() => {});
     console.warn(`[security] Quarantined suspicious IP ${ip} for 15 minutes.`);
   }
 }
@@ -70,6 +121,25 @@ export function assertIpNotBanned(ip) {
     throw new ApiError('Access temporarily blocked due to suspicious activity.', 403);
   }
   if (exp) bannedIps.delete(ip);
+}
+
+export async function assertIpNotBannedAsync(ip) {
+  assertIpNotBanned(ip);
+  if (!ip || !ratelimitRedis || (!config.isProd && isLoopback(ip))) return;
+  const cached = l1Read(`ban:${ip}`);
+  if (cached === 1) throw new ApiError('Access temporarily blocked due to suspicious activity.', 403);
+  if (cached === 0) return;
+  try {
+    const remote = await ratelimitRedis.get(`iah:ban:${ip}`);
+    if (remote) {
+      bannedIps.set(ip, Date.now() + 15 * 60_000);
+      l1Write(`ban:${ip}`, 1, 30_000);
+      throw new ApiError('Access temporarily blocked due to suspicious activity.', 403);
+    }
+    l1Write(`ban:${ip}`, 0, 30_000);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+  }
 }
 
 /* ---------------- bot / automated agent & payload inspection ---------------- */

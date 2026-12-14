@@ -3,6 +3,7 @@ import { ApiError } from './http.js';
 import { now, text } from './util.js';
 import { OFFERS } from './content.js';
 import { Coupon, Order, nextId } from './models.js';
+import { cachedData, invalidateCacheKeys, invalidatePublicData } from './redis.js';
 
 export const AUDIENCES = { any: 'Everyone', first: 'First order only', returning: 'Returning customers only' };
 
@@ -27,15 +28,32 @@ const usable = (row) => row.active && (!row.expires_at || row.expires_at > now()
 
 /** Codes listed on the public Offers page. */
 export async function publicOffers() {
-  const rows = await Coupon.find({ show_on_site: 1 }).sort({ sort: 1, id: 1 }).lean();
+  const rows = await cachedData(
+    'offers:public',
+    () => Coupon.find({ show_on_site: 1 }).sort({ sort: 1, id: 1 }).lean(),
+    { l1TtlMs: 30_000, staleTtlMs: 120_000, redisTtlSec: 300, versioned: true }
+  );
   return rows
     .filter(usable)
     .map(({ code, title, percent, description, terms }) => ({ code, title, percent, description, terms }));
 }
 
+export function invalidateCouponCache(code, { bumpPublic = false } = {}) {
+  const norm = text(code, 40).toUpperCase();
+  if (norm) invalidateCacheKeys([`coupon:${norm}`]);
+  if (bumpPublic) invalidatePublicData();
+}
+
 /** Checks a code for this customer. Returns { code, percent, title }. */
 export async function validateCoupon(code, user) {
-  const row = await Coupon.findOne({ code: text(code, 40).toUpperCase() }).lean();
+  const clean = text(code, 40).toUpperCase();
+  const row = clean
+    ? await cachedData(
+        `coupon:${clean}`,
+        () => Coupon.findOne({ code: clean }).lean(),
+        { l1TtlMs: 15_000, staleTtlMs: 30_000, redisTtlSec: 120, versioned: false }
+      )
+    : null;
   if (!row || !row.active) throw new ApiError('This coupon code is not valid.', 400);
   if (row.expires_at && row.expires_at <= now()) throw new ApiError('This coupon code has expired.', 400);
   if (row.max_uses !== null && row.used_count >= row.max_uses) throw new ApiError('This coupon code has been fully used.', 400);

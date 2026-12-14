@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { config, ROOT, absoluteUrl } from './config.js';
 import { injectPage, PRIVATE_PAGES } from './page-html.js';
 import { pageCsp } from './security.js';
+import { redis, getPublicVersion, writeRemoteKey } from './redis.js';
 import { SAMPLES, ANSWERS, BLOGS } from './content.js';
 import { activeWriters } from './writers.js';
 import { STATIC_ROUTES, SERVICE_PAGES, US_PAGES, EXTRA_POLICIES, servicePath } from '../src/data/routes.js';
@@ -144,13 +145,51 @@ export async function createSite({ api }) {
   /* ---------------- pages ---------------- */
   // Pages contain no visitor data (accounts load in the browser), so a short shared cache is safe.
   const PAGE_TTL = 60_000;
+  const PAGE_STALE_TTL = 300_000;
+  const SSR_REDIS_TTL_SEC = 900;
+  const SSR_MAX_REDIS_COMPRESSED_BYTES = 140_000;
   const pageCache = new Map();
+  const inFlightPages = new Map();
   let queue = Promise.resolve(); // one render at a time: the renderer keeps per-page state
 
-  async function renderPage(pathname) {
-    const hit = pageCache.get(pathname);
-    if (hit && Date.now() - hit.at < PAGE_TTL) return hit;
+  function setPageCache(pathname, entry) {
+    if (pageCache.has(pathname)) pageCache.delete(pathname);
+    else if (pageCache.size > 400) pageCache.delete(pageCache.keys().next().value);
+    pageCache.set(pathname, entry);
+  }
+
+  async function loadOrRenderPage(pathname, pubVer, { skipRedis = false } = {}) {
+    const canCacheRemote = !PRIVATE_PAGES.test(pathname);
+    const redisKey = `iah:ssr:v${pubVer}:${pathname}`;
+
+    if (redis && canCacheRemote && !skipRedis) {
+      try {
+        const remote = await redis.get(redisKey);
+        if (remote && typeof remote === 'object' && remote.br && remote.csp) {
+          const brBuf = Buffer.from(remote.br, 'base64');
+          const html = zlib.brotliDecompressSync(brBuf);
+          const encoded = new Map([['page:br', brBuf]]);
+          const entry = {
+            html,
+            csp: remote.csp,
+            status: remote.status || 200,
+            at: Date.now(),
+            pubVer,
+            encoded,
+          };
+          setPageCache(pathname, entry);
+          return entry;
+        }
+      } catch {
+        /* Fall back to SSR on Redis error */
+      }
+    }
+
     const job = queue.then(async () => {
+      if (!skipRedis) {
+        const freshHit = pageCache.get(pathname);
+        if (freshHit && freshHit.pubVer === pubVer && Date.now() - freshHit.at < PAGE_TTL) return freshHit;
+      }
       const page = await render(pathname, { api: api.call });
       page.errors.forEach((error) => console.error('[render]', pathname, error?.stack || error));
       const html = injectPage(template, {
@@ -159,13 +198,45 @@ export async function createSite({ api }) {
         canonical: config.publicUrl ? config.publicUrl + pathname : undefined,
         noindex: page.status !== 200 || PRIVATE_PAGES.test(pathname),
       });
-      const entry = { html: Buffer.from(html), csp: pageCsp(html), status: page.status, at: Date.now(), encoded: new Map() };
-      if (pageCache.size > 400) pageCache.delete(pageCache.keys().next().value);
-      pageCache.set(pathname, entry);
+      const htmlBuf = Buffer.from(html);
+      const csp = pageCsp(html);
+      const encoded = new Map();
+      const canRemoteStore = redis && canCacheRemote && page.status === 200 && htmlBuf.length > 1024;
+      if (canRemoteStore) {
+        const brBuf = compress(htmlBuf, 'br');
+        encoded.set('page:br', brBuf);
+        if (brBuf.length <= SSR_MAX_REDIS_COMPRESSED_BYTES) {
+          writeRemoteKey(redisKey, { br: brBuf.toString('base64'), csp, status: 200 }, SSR_REDIS_TTL_SEC);
+        }
+      }
+      const entry = { html: htmlBuf, csp, status: page.status, at: Date.now(), pubVer, encoded };
+      if (page.status === 200 || pageCache.size < 200) setPageCache(pathname, entry);
       return entry;
     });
     queue = job.catch(() => {});
     return job;
+  }
+
+  async function renderPage(pathname) {
+    const pubVer = getPublicVersion();
+    const hit = pageCache.get(pathname);
+    if (hit && hit.pubVer === pubVer) {
+      const age = Date.now() - hit.at;
+      if (age < PAGE_TTL) return hit;
+      if (age < PAGE_STALE_TTL) {
+        if (!inFlightPages.has(pathname)) {
+          const refresh = loadOrRenderPage(pathname, pubVer, { skipRedis: true })
+            .catch(() => {})
+            .finally(() => inFlightPages.delete(pathname));
+          inFlightPages.set(pathname, refresh);
+        }
+        return hit;
+      }
+    }
+    if (inFlightPages.has(pathname)) return inFlightPages.get(pathname);
+    const task = loadOrRenderPage(pathname, pubVer).finally(() => inFlightPages.delete(pathname));
+    inFlightPages.set(pathname, task);
+    return task;
   }
 
   async function servePage(req, res, pathname) {
@@ -232,5 +303,21 @@ export async function createSite({ api }) {
     return servePage(req, res, pathname);
   }
 
-  return { handle, clearCache: () => pageCache.clear() };
+  async function warm(paths = ['/']) {
+    for (const p of paths) {
+      try {
+        const entry = await renderPage(p);
+        if (entry?.html?.length > 1024) {
+          ['br', 'gzip'].forEach((enc) => {
+            const key = `page:${enc}`;
+            if (!entry.encoded.has(key)) entry.encoded.set(key, compress(entry.html, enc));
+          });
+        }
+      } catch {
+        /* ignore warm-up errors */
+      }
+    }
+  }
+
+  return { handle, warm, clearCache: () => pageCache.clear() };
 }

@@ -4,6 +4,8 @@ import { ApiError } from './http.js';
 import { paiseToInr } from './auth.js';
 import { notifyStaff, emailCustomer } from './notify.js';
 import { now, round2, HOUR } from './util.js';
+import { invalidateCouponCache } from './coupons.js';
+import { invalidateUserCache } from './auth.js';
 import { URGENCY_HOURS } from '../src/lib/pricing.js';
 import {
   Order,
@@ -116,6 +118,7 @@ export async function markPaid(orderId, { paymentId = null, walletPaise = 0 } = 
 
   if (walletUsed > 0 && user) {
     await User.updateOne({ id: user.id }, { $inc: { wallet_paise: -walletUsed } });
+    invalidateUserCache(user.id);
     await WalletTransaction.create({
       id: await nextId('wallet_transactions'),
       user_id: user.id,
@@ -139,6 +142,7 @@ export async function markPaid(orderId, { paymentId = null, walletPaise = 0 } = 
   }
   if (order.coupon_code) {
     await Coupon.updateOne({ code: order.coupon_code }, { $inc: { used_count: 1 } });
+    invalidateCouponCache(order.coupon_code, { bumpPublic: true });
   }
 
   notifyStaff(`Order paid: ${order.code}`, [

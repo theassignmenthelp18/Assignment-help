@@ -9,7 +9,8 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { connectMongo, closeMongo, User, Session, nextId } from './models.js';
-import { hashPassword, checkPasswordStrength, isOwner } from './auth.js';
+import { hashPassword, checkPasswordStrength, isOwner, invalidateUserCache } from './auth.js';
+import { flushRedisWrites } from './redis.js';
 import { audit } from './audit.js';
 import { normEmail, isEmail, text, now } from './util.js';
 
@@ -72,6 +73,8 @@ if (existing) {
     }
   );
   await Session.deleteMany({ user_id: existing.id });
+  invalidateUserCache(existing.id, { revokeAll: true });
+  await flushRedisWrites();
   id = existing.id;
 } else {
   id = await nextId('users');

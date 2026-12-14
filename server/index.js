@@ -83,6 +83,13 @@ app.use((error, req, res, _next) => {
 
 const server = app.listen(config.port, config.host, () => {
   console.log(`${config.siteName} (Express + MongoDB) running on http://localhost:${config.port}${config.isProd ? '' : ' (NODE_ENV is not "production")'}`);
+  // Non-blocking warm-up so first visitors get instant cached data and precompressed homepage HTML.
+  void Promise.allSettled([
+    backend.api.call('GET', '/writers', { featured: '1' }),
+    backend.api.call('GET', '/offers'),
+    backend.api.call('GET', '/reviews/summary'),
+    site.warm(['/']),
+  ]);
 });
 
 server.headersTimeout = 30_000;
@@ -91,6 +98,7 @@ server.requestTimeout = 120_000; // large uploads on slow connections
 const shutdown = (signal) => {
   console.log(`${signal} received: closing.`);
   server.close(async () => {
+    await backend.flushRedisWrites();
     await closeMongo();
     process.exit(0);
   });

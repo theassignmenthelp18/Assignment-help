@@ -62,6 +62,10 @@ export const config = {
     webhookSecret: str('RAZORPAY_WEBHOOK_SECRET'),
     apiBase: str('RAZORPAY_API_BASE', 'https://api.razorpay.com'),
   },
+  redis: {
+    url: str('UPSTASH_REDIS_REST_URL') || str('KV_REST_API_URL'),
+    token: str('UPSTASH_REDIS_REST_TOKEN') || str('KV_REST_API_TOKEN'),
+  },
 };
 
 const stripeReady = Boolean(config.stripe.secretKey);
@@ -79,6 +83,7 @@ config.payments =
           : 'razorpay_demo';
 config.mailReady = Boolean(config.mail.resendKey && config.mail.from);
 config.smsReady = Boolean(config.sms.sid && config.sms.token && config.sms.from);
+config.redisReady = Boolean(config.redis.url && config.redis.token);
 
 /** Stops a production server that is missing essential settings. Returns warnings for optional ones. */
 export function checkConfig() {
@@ -91,6 +96,7 @@ export function checkConfig() {
   if (!config.payments) warnings.push('No payment provider: set STRIPE_SECRET_KEY or RAZORPAY_KEY_ID/RAZORPAY_KEY_SECRET to take payments online.');
   if (!config.mailReady) warnings.push('Email is off: set RESEND_API_KEY and MAIL_FROM for password resets and order emails.');
   if (!config.smsReady) warnings.push('SMS is off: set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM for mobile login codes.');
+  if (!config.redisReady) warnings.push('Upstash Redis is off: set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN for distributed caching and rate limits.');
   if (!config.adminEmails.length) warnings.push('No admin: set ADMIN_EMAILS to the email(s) that may use /admin.');
   return { errors, warnings };
 }

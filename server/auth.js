@@ -4,13 +4,54 @@ import { promisify } from 'node:util';
 import { config } from './config.js';
 import { ApiError, appendHeader, parseCookies, serializeCookie } from './http.js';
 import { isHttps, safeEqual, sha256, uaFingerprint } from './security.js';
+import { redis, l1Read, l1Write, invalidateCacheKeys, setCacheValue } from './redis.js';
 import { User, Session } from './models.js';
 
 const scrypt = promisify(crypto.scrypt);
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
 export const COOKIE = 'iah_session';
 const SESSION_DAYS = 30;
+const SESSION_TTL_SEC = SESSION_DAYS * 86400;
 export const MIN_PASSWORD = 8;
+
+const safeUserRecord = (row) =>
+  row
+    ? {
+        id: row.id,
+        name: row.name,
+        email: row.email || null,
+        country_code: row.country_code,
+        phone: row.phone,
+        phone_verified: row.phone_verified,
+        wallet_paise: row.wallet_paise,
+        phone_bonus_claimed: row.phone_bonus_claimed,
+        email_verified_at: row.email_verified_at || null,
+        disabled_at: row.disabled_at || null,
+        role: row.role,
+        created_at: row.created_at,
+      }
+    : null;
+
+export function invalidateSessionCache(tokenHash) {
+  if (tokenHash) invalidateCacheKeys([`sess:${tokenHash}`]);
+}
+
+export function invalidateUserCache(userId, { revokeAll = false, keepTokenHash = '' } = {}) {
+  if (!userId) return;
+  invalidateCacheKeys([`user:${userId}`]);
+  if (revokeAll) {
+    setCacheValue(
+      `uinv:${userId}`,
+      { revokedBeforeMs: Date.now(), keepHash: keepTokenHash || '' },
+      { l1TtlMs: 10_000, staleTtlMs: 10_000, redisTtlSec: SESSION_TTL_SEC }
+    );
+  }
+}
+
+export function warmUserCache(row) {
+  if (!row?.id) return;
+  setCacheValue(`user:${row.id}`, safeUserRecord(row), { l1TtlMs: 15_000, staleTtlMs: 15_000, redisTtlSec: 300 });
+}
 
 export async function hashPassword(password) {
   const salt = crypto.randomBytes(16);
@@ -62,23 +103,35 @@ function verifyJwt(token) {
   }
 }
 
-export async function createSession(req, res, userId) {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const expSec = nowSec + SESSION_DAYS * 86400;
+export async function createSession(req, res, userId, userRow = null) {
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const expSec = nowSec + SESSION_TTL_SEC;
   const token = signJwt({
     sub: userId,
     jti: crypto.randomBytes(16).toString('base64url'),
     ua: uaFingerprint(req),
     iat: nowSec,
+    mts: nowMs,
     exp: expSec,
   });
+  const tokenHash = sha256(token);
+  const expiresAt = isoIn(SESSION_TTL_SEC * 1000);
   await Session.create({
-    token_hash: sha256(token),
+    token_hash: tokenHash,
     user_id: userId,
     created_at: new Date().toISOString(),
-    expires_at: isoIn(SESSION_DAYS * 864e5),
+    expires_at: expiresAt,
   });
-  appendHeader(res, 'Set-Cookie', serializeCookie(COOKIE, token, { maxAge: SESSION_DAYS * 86400, secure: isHttps(req) }));
+  setCacheValue(
+    `sess:${tokenHash}`,
+    { user_id: userId, expires_at: expiresAt },
+    { l1TtlMs: 15_000, staleTtlMs: 15_000, redisTtlSec: 1800 }
+  );
+  if (userRow) {
+    setCacheValue(`user:${userId}`, safeUserRecord(userRow), { l1TtlMs: 15_000, staleTtlMs: 15_000, redisTtlSec: 300 });
+  }
+  appendHeader(res, 'Set-Cookie', serializeCookie(COOKIE, token, { maxAge: SESSION_TTL_SEC, secure: isHttps(req) }));
   return token;
 }
 
@@ -111,20 +164,75 @@ export async function sessionUser(req) {
   if (!payload) return null;
   const reqUa = uaFingerprint(req);
   if (payload.ua && reqUa && !safeEqual(payload.ua, reqUa)) return null;
-  const sess = await Session.findOne({
-    token_hash: sha256(token),
-    user_id: payload.sub,
-    expires_at: { $gt: new Date().toISOString() },
-  }).lean();
-  if (!sess) return null;
-  const row = await User.findOne({ id: sess.user_id }).lean();
-  if (!row || row.disabled_at) return null;
+
+  const tokenHash = sha256(token);
+  const issuedMs = Number(payload.mts) || Number(payload.iat || 0) * 1000;
+  const uinvKey = `uinv:${payload.sub}`;
+  const sessKey = `sess:${tokenHash}`;
+  const userKey = `user:${payload.sub}`;
+
+  let uinv = l1Read(uinvKey);
+  let sess = l1Read(sessKey);
+  let row = l1Read(userKey);
+
+  if (redis && (uinv === undefined || sess === undefined || row === undefined)) {
+    const missing = [];
+    if (uinv === undefined) missing.push(uinvKey);
+    if (sess === undefined) missing.push(sessKey);
+    if (row === undefined) missing.push(userKey);
+    try {
+      const vals = await redis.mget(...missing.map((k) => `iah:${k}`));
+      missing.forEach((k, idx) => {
+        const v = vals?.[idx];
+        if (k === uinvKey) {
+          uinv = v && typeof v === 'object' && !v.__iahNull ? v : null;
+          l1Write(uinvKey, uinv, 5_000);
+        } else if (k === sessKey && v && typeof v === 'object' && !v.__iahNull) {
+          sess = v;
+          l1Write(sessKey, v, 15_000);
+        } else if (k === userKey && v && typeof v === 'object' && !v.__iahNull) {
+          row = v;
+          l1Write(userKey, v, 15_000);
+        }
+      });
+    } catch {
+      /* Fall back to MongoDB on Redis timeout/error */
+    }
+  }
+
+  if (uinv && issuedMs <= uinv.revokedBeforeMs && (!uinv.keepHash || !safeEqual(uinv.keepHash, tokenHash))) {
+    return null;
+  }
+
+  if (!sess) {
+    const found = await Session.findOne({
+      token_hash: tokenHash,
+      user_id: payload.sub,
+      expires_at: { $gt: new Date().toISOString() },
+    }).lean();
+    if (!found) return null;
+    sess = { user_id: found.user_id, expires_at: found.expires_at };
+    setCacheValue(sessKey, sess, { l1TtlMs: 15_000, staleTtlMs: 15_000, redisTtlSec: 1800 });
+  }
+  if (sess.user_id !== payload.sub || sess.expires_at <= new Date().toISOString()) return null;
+
+  if (!row) {
+    const foundUser = await User.findOne({ id: sess.user_id }).lean();
+    row = safeUserRecord(foundUser);
+    if (!row) return null;
+    warmUserCache(foundUser);
+  }
+  if (row.disabled_at) return null;
   return { ...row, role: effectiveRole(row) };
 }
 
 export async function destroySession(req, res) {
   const token = sessionToken(req);
-  if (token) await Session.deleteOne({ token_hash: sha256(token) });
+  if (token) {
+    const tokenHash = sha256(token);
+    invalidateSessionCache(tokenHash);
+    await Session.deleteOne({ token_hash: tokenHash });
+  }
   clearSessionCookie(req, res);
 }
 
@@ -133,6 +241,7 @@ export async function revokeOtherSessions(req, userId) {
   const token = sessionToken(req);
   const hash = token ? sha256(token) : '';
   await Session.deleteMany({ user_id: userId, token_hash: { $ne: hash } });
+  invalidateUserCache(userId, { revokeAll: true, keepTokenHash: hash });
 }
 
 export const paiseToInr = (paise) => Math.round(paise) / 100;

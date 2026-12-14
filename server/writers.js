@@ -6,6 +6,7 @@ import { WRITERS } from './content.js';
 import { writers as homeWriters } from '../src/data/siteData.js';
 import { slugify } from '../src/lib/format.js';
 import { Writer, nextId } from './models.js';
+import { cachedData } from './redis.js';
 
 export const writerJson = (row) => ({
   id: row.id,
@@ -29,13 +30,24 @@ export const writerJson = (row) => ({
 
 /** Public writer list (active writers only). */
 export async function activeWriters() {
-  const rows = await Writer.find({ active: 1 }).sort({ sort: 1, id: 1 }).lean();
-  return rows.map(writerJson);
+  return cachedData(
+    'writers:active',
+    async () => {
+      const rows = await Writer.find({ active: 1 }).sort({ sort: 1, id: 1 }).lean();
+      return rows.map(writerJson);
+    },
+    { l1TtlMs: 30_000, staleTtlMs: 120_000, redisTtlSec: 600, versioned: true }
+  );
 }
 
 export async function writerBySlug(slug, { includeInactive = false } = {}) {
-  const filter = includeInactive ? { slug: String(slug || '') } : { slug: String(slug || ''), active: 1 };
-  const row = await Writer.findOne(filter).lean();
+  const clean = String(slug || '');
+  if (!clean) return null;
+  if (!includeInactive) {
+    const all = await activeWriters();
+    return all.find((w) => w.slug === clean) || null;
+  }
+  const row = await Writer.findOne({ slug: clean }).lean();
   return row ? writerJson(row) : null;
 }
 
