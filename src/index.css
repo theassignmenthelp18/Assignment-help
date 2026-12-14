@@ -800,6 +800,7 @@ textarea,
   flex: 1;
   display: flex;
   touch-action: pan-y;
+  will-change: transform;
   transition: transform 0.85s cubic-bezier(0.65, 0, 0.35, 1);
 }
 .hero-slide {
@@ -4609,4 +4610,13 @@ textarea,
     scale: none !important;
     transform: none !important;
   }
+}
+
+/* Skip off-screen layout/paint for below-the-fold sections for smoother scrolling */
+.testimonials,
+.blogs,
+.faq,
+.footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
 }

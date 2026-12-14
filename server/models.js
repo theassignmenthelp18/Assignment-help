@@ -256,7 +256,11 @@ export async function connectMongo(uri) {
   if (mongoose.connection.readyState === 1) return mongoose.connection;
   mongoose.set('strictQuery', true);
   try {
-    await mongoose.connect(uri);
+    await mongoose.connect(uri, {
+      maxPoolSize: 10,
+      minPoolSize: 2,
+      serverSelectionTimeoutMS: 5000,
+    });
   } catch (err) {
     if (err?.code === 8000 || /bad auth/i.test(err?.message || '')) {
       const m = String(uri).match(/^mongodb(?:\+srv)?:\/\/([^:]+):([^@]+)@([^/?]+)/i);

@@ -1025,6 +1025,17 @@ export function createApi() {
         else c.body = await parseJson(raw);
       }
       const result = await route.handler(c);
+      if (
+        method === 'GET' &&
+        !res.responded &&
+        !res.headersSent &&
+        !res.getHeader('Cache-Control') &&
+        /^\/(config|countries|services|subjects|urgencies|levels|price\/table|pages\/|writers|samples|answers|blogs|offers)/.test(pathname) &&
+        !pathname.includes('/download') &&
+        !pathname.includes('/file')
+      ) {
+        res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=300');
+      }
       if (!res.responded && !res.headersSent && !res.writableEnded) sendJson(res, 200, result);
     } catch (error) {
       if (res.headersSent) {

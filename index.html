@@ -102,7 +102,7 @@
       <p class="preloader-tag">You Express, We Write</p>
       <div class="preloader-bar"><i></i></div>
     </div>
-    <script>(function () { var root = document.documentElement; var el = document.getElementById('preloader'); if (!root.classList.contains('preloading')) { el.parentNode.removeChild(el); return; } var start = Date.now(); var done = false; function hide() { if (done) return; done = true; setTimeout(function () { el.classList.add('is-done'); setTimeout(function () { root.classList.remove('preloading'); if (el.parentNode) el.parentNode.removeChild(el); }, 500); }, Math.max(0, 700 - (Date.now() - start))); } if (document.readyState === 'complete') hide(); else window.addEventListener('load', hide); setTimeout(hide, 3000); })();</script>
+    <script>(function () { var root = document.documentElement; var el = document.getElementById('preloader'); if (!root.classList.contains('preloading')) { el.parentNode.removeChild(el); return; } var done = false; function hide() { if (done) return; done = true; el.classList.add('is-done'); setTimeout(function () { root.classList.remove('preloading'); if (el.parentNode) el.parentNode.removeChild(el); }, 200); } if (document.readyState !== 'loading') hide(); else document.addEventListener('DOMContentLoaded', hide); setTimeout(hide, 900); })();</script>
     <!-- Each page's HTML is rendered on the server and placed here (see scripts/prerender.mjs) -->
     <div id="root"><!--app-html--></div>
     <!--app-data-->
