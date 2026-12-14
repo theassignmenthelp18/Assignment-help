@@ -7,11 +7,11 @@ import { useHydrated } from './ssr.js';
  * exactly like a classic website (no client-side page switching).
  */
 export const Link = forwardRef(function Link(props, ref) {
-  return <RouterLink ref={ref} reloadDocument {...props} />;
+  return <RouterLink ref={ref} {...props} />;
 });
 
 export const NavLink = forwardRef(function NavLink(props, ref) {
-  return <RouterNavLink ref={ref} reloadDocument {...props} />;
+  return <RouterNavLink ref={ref} {...props} />;
 });
 
 /** Opens another page (full page load). */
