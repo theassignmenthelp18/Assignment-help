@@ -22,11 +22,11 @@ function buildUrl(path, query) {
  * @param {boolean} [options.ssr=true] false for GETs that must never be baked into a page
  *   (e.g. single-use captcha questions).
  */
-export async function request(method, path, { body, query, signal, ssr = true } = {}) {
+export async function request(method, path, { body, query, signal, ssr = true, peek = false } = {}) {
   const key = method === 'GET' && ssr ? cacheKey(path, query) : null;
   // useApi() asking which request a loader makes (see src/lib/ssr.js): no side effects.
-  if (isPeeking()) {
-    notePeek(key);
+  if (isPeeking() || peek) {
+    if (isPeeking()) notePeek(key);
     return new Promise(() => {});
   }
   if (import.meta.env.SSR) return serverRequest(path, query, key);

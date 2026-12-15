@@ -1,23 +1,144 @@
 // Staff panel API calls (server/admin.js). Uses the same secure client as the website:
 // the login cookie is sent automatically and every change carries the site's CSRF header.
 import { request } from '../api/client.js';
+import { cacheKey, isPeeking } from '../lib/ssr.js';
 
 const enc = encodeURIComponent;
-const get = (path, query, opts) => request('GET', path, { query, ...opts });
-const post = (path, body, opts) => request('POST', path, { body: body ?? {}, ...opts });
-const patch = (path, body, opts) => request('PATCH', path, { body, ...opts });
-const del = (path, opts) => request('DELETE', path, opts);
+const CACHE_TTL_MS = 25_000;
+const MAX_CACHE = 80;
+const cache = new Map();
+const inflight = new Map();
+const mutateListeners = new Set();
+let cacheEpoch = 0;
+
+function pruneCache() {
+  const now = Date.now();
+  for (const [k, entry] of cache) {
+    if (entry.expiresAt <= now) cache.delete(k);
+  }
+  while (cache.size > MAX_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+export function clearAdminCache() {
+  cacheEpoch += 1;
+  cache.clear();
+  inflight.clear();
+}
+
+export function onAdminMutate(fn) {
+  mutateListeners.add(fn);
+  return () => mutateListeners.delete(fn);
+}
+
+export function prefetchAdmin(fn) {
+  try {
+    const p = fn?.();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch {
+    /* ignore */
+  }
+}
+
+function readCached(key) {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    cache.delete(key);
+    return undefined;
+  }
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.value;
+}
+
+function writeCached(key, value) {
+  pruneCache();
+  cache.delete(key);
+  cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+}
+
+function raceAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+function get(path, query, opts) {
+  if (isPeeking() || opts?.cache === false) return request('GET', path, { query, ...opts });
+  const key = cacheKey(path, query);
+  if (opts?.peek) {
+    const hit = readCached(key);
+    if (hit !== undefined) opts.onCached?.(hit);
+    return Promise.resolve(hit);
+  }
+  if (!opts?.fresh && !opts?.revalidate) {
+    const hit = readCached(key);
+    if (hit !== undefined) return Promise.resolve(hit);
+  }
+  if (!opts?.fresh && inflight.has(key)) {
+    return raceAbort(inflight.get(key), opts?.signal);
+  }
+  const myEpoch = cacheEpoch;
+  const pending = request('GET', path, { query })
+    .then((data) => {
+      if (cacheEpoch === myEpoch) writeCached(key, data);
+      return data;
+    })
+    .catch((err) => {
+      if (err?.status === 401 || err?.status === 403) clearAdminCache();
+      throw err;
+    })
+    .finally(() => {
+      if (inflight.get(key) === pending) inflight.delete(key);
+    });
+  inflight.set(key, pending);
+  return raceAbort(pending, opts?.signal);
+}
+
+async function mutate(method, path, { body, opts, notify = true } = {}) {
+  const res = await request(method, path, { body, ...opts });
+  clearAdminCache();
+  if (notify) mutateListeners.forEach((fn) => fn());
+  return res;
+}
+
+const post = (path, body, opts) => mutate('POST', path, { body: body ?? {}, opts });
+const patch = (path, body, opts) => mutate('PATCH', path, { body, opts });
+const del = (path, opts) => mutate('DELETE', path, { opts });
 const upload = (path, files) => {
   const form = new FormData();
   files.forEach((file) => form.append('files', file));
-  return request('POST', path, { body: form });
+  return mutate('POST', path, { body: form });
 };
 
 export const adminApi = {
   // session
-  me: (opts) => get('/auth/me', null, opts),
-  login: (data) => post('/auth/login', data),
-  logout: () => post('/auth/logout'),
+  me: (opts) => get('/auth/me', null, { cache: false, ...opts }),
+  login: (data) => {
+    clearAdminCache();
+    return mutate('POST', '/auth/login', { body: data ?? {}, notify: false });
+  },
+  logout: () => {
+    clearAdminCache();
+    return mutate('POST', '/auth/logout', { body: {}, notify: false });
+  },
 
   // overview
   badges: (opts) => get('/admin/badges', null, opts),

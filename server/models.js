@@ -37,6 +37,7 @@ const userSchema = new Schema({
 });
 userSchema.index({ email: 1 }, { unique: true, sparse: true });
 userSchema.index({ country_code: 1, phone: 1 }, { unique: true, partialFilterExpression: { phone_verified: 1 } });
+userSchema.index({ created_at: -1 });
 
 const sessionSchema = new Schema({
   token_hash: { type: String, required: true, unique: true, index: true },
@@ -77,6 +78,8 @@ const orderSchema = new Schema({
   paid_at: { type: String, default: null },
   updated_at: { type: String, required: true },
 });
+orderSchema.index({ status: 1, deadline: 1 });
+orderSchema.index({ paid_at: 1, created_at: -1 });
 
 const orderTimelineSchema = new Schema({
   id: { type: Number, required: true, unique: true, index: true },
@@ -131,6 +134,7 @@ const paymentSchema = new Schema({
   paid_at: { type: String, default: null },
 });
 paymentSchema.index({ provider: 1, reference: 1 });
+paymentSchema.index({ status: 1, paid_at: -1 });
 
 const leadSchema = new Schema({
   id: { type: Number, required: true, unique: true, index: true },

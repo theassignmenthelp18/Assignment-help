@@ -14,6 +14,7 @@ import { ORDER_STATUSES, STATUS_MESSAGES, orderJson, orderByCode, addMessage, ma
 import { couponJson, couponInput, AUDIENCES, invalidateCouponCache } from './coupons.js';
 import { writerJson, writerInput } from './writers.js';
 import { audit, auditRows } from './audit.js';
+import { cachedData, getAdminVersion, invalidateAdminData, invalidateCacheKeys } from './redis.js';
 import { now, isoIn, text, requireText, paginate, toCsv, HOUR, DAY, isEmail, normEmail } from './util.js';
 import {
   User,
@@ -51,6 +52,10 @@ const numId = (v, what = 'Record') => {
   if (!Number.isInteger(n) || n <= 0) throw new ApiError(`${what} not found.`, 404);
   return n;
 };
+const queryHash = (obj) => sha256(JSON.stringify(obj)).slice(0, 16);
+const adminCache = (key, loader, { ttlSec = 180, l1Ms = 15_000, staleMs = 45_000 } = {}) =>
+  cachedData(key, loader, { scope: 'adm', l1TtlMs: l1Ms, staleTtlMs: staleMs, redisTtlSec: ttlSec });
+const isOverdue = (o, ts = now()) => WORKING_STATUSES.includes(o.status) && o.deadline < ts;
 
 export function registerAdminRoutes({ add, publicChanged }) {
   const staff = (c) => c.requireAdmin();
@@ -205,107 +210,120 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/badges', async (c) => {
     staff(c);
-    const [newLeads, pendingReviews, overdue, awaitingPayment] = await Promise.all([
-      Lead.countDocuments({ status: 'new' }),
-      Review.countDocuments({ status: 'pending' }),
-      Order.countDocuments({ status: { $in: WORKING_STATUSES }, deadline: { $lt: now() } }),
-      Order.countDocuments({ status: 'pending_payment' }),
-    ]);
-    return { newLeads, pendingReviews, overdue, awaitingPayment };
+    return adminCache(
+      'badges',
+      async () => {
+        const [newLeads, pendingReviews, overdue, awaitingPayment] = await Promise.all([
+          Lead.countDocuments({ status: 'new' }),
+          Review.countDocuments({ status: 'pending' }),
+          Order.countDocuments({ status: { $in: WORKING_STATUSES }, deadline: { $lt: now() } }),
+          Order.countDocuments({ status: 'pending_payment' }),
+        ]);
+        return { newLeads, pendingReviews, overdue, awaitingPayment };
+      },
+      { l1Ms: 10_000, staleMs: 25_000, ttlSec: 60 }
+    );
   });
 
   add('GET', '/admin/summary', async (c) => {
     staff(c);
-    const t = now();
     const days = [7, 30, 90].includes(Number(c.query.days)) ? Number(c.query.days) : 30;
-    const since = new Date(Date.now() - (days - 1) * DAY).toISOString().slice(0, 10);
+    return adminCache(
+      `summary:${days}`,
+      async () => {
+        const t = now();
+        const since = new Date(Date.now() - (days - 1) * DAY).toISOString().slice(0, 10);
 
-    const [
-      statusAgg,
-      ordersPeriodDocs,
-      paidPaymentsAll,
-      overdue,
-      paidOrdersPeriod,
-      newLeads,
-      pendingReviews,
-      customers,
-      newCustomersPeriod,
-      dueSoonRaw,
-      recentOrdersRaw,
-      recentLeadsRaw,
-    ] = await Promise.all([
-      Order.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
-      Order.find({ created_at: { $gte: since } }).select('created_at').lean(),
-      Payment.find({ status: 'paid' }).select('amount_paise paid_at').lean(),
-      Order.countDocuments({ status: { $in: WORKING_STATUSES }, deadline: { $lt: t } }),
-      Order.countDocuments({ paid_at: { $gte: since } }),
-      Lead.countDocuments({ status: 'new' }),
-      Review.countDocuments({ status: 'pending' }),
-      User.countDocuments({}),
-      User.countDocuments({ created_at: { $gte: since } }),
-      Order.find({
-        status: { $in: WORKING_STATUSES },
-        deadline: { $gte: t, $lte: new Date(Date.now() + 48 * HOUR).toISOString() },
-      })
-        .sort({ deadline: 1 })
-        .limit(8)
-        .lean(),
-      Order.find({}).sort({ id: -1 }).limit(8).lean(),
-      Lead.find({ status: 'new' }).sort({ id: -1 }).limit(6).lean(),
-    ]);
+        const [
+          statusAgg,
+          ordersPeriodDocs,
+          paidPaymentsAll,
+          overdue,
+          paidOrdersPeriod,
+          newLeads,
+          pendingReviews,
+          customers,
+          newCustomersPeriod,
+          dueSoonRaw,
+          recentOrdersRaw,
+          recentLeadsRaw,
+        ] = await Promise.all([
+          Order.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
+          Order.find({ created_at: { $gte: since } }).select('created_at').lean(),
+          Payment.find({ status: 'paid' }).select('amount_paise paid_at').lean(),
+          Order.countDocuments({ status: { $in: WORKING_STATUSES }, deadline: { $lt: t } }),
+          Order.countDocuments({ paid_at: { $gte: since } }),
+          Lead.countDocuments({ status: 'new' }),
+          Review.countDocuments({ status: 'pending' }),
+          User.countDocuments({}),
+          User.countDocuments({ created_at: { $gte: since } }),
+          Order.find({
+            status: { $in: WORKING_STATUSES },
+            deadline: { $gte: t, $lte: new Date(Date.now() + 48 * HOUR).toISOString() },
+          })
+            .select('-instructions')
+            .sort({ deadline: 1 })
+            .limit(8)
+            .lean(),
+          Order.find({}).select('-instructions').sort({ id: -1 }).limit(8).lean(),
+          Lead.find({ status: 'new' }).sort({ id: -1 }).limit(6).lean(),
+        ]);
 
-    const byStatus = Object.fromEntries(statusAgg.map((r) => [r._id, r.n]));
-    const ordersByDay = {};
-    for (const o of ordersPeriodDocs) {
-      const d = day(o.created_at);
-      ordersByDay[d] = (ordersByDay[d] || 0) + 1;
-    }
-    let revenueTotalPaise = 0;
-    let revenuePeriodPaise = 0;
-    const revenueByDay = {};
-    for (const p of paidPaymentsAll) {
-      revenueTotalPaise += p.amount_paise;
-      if (p.paid_at && p.paid_at >= since) {
-        revenuePeriodPaise += p.amount_paise;
-        const d = day(p.paid_at);
-        revenueByDay[d] = (revenueByDay[d] || 0) + p.amount_paise;
-      }
-    }
+        const byStatus = Object.fromEntries(statusAgg.map((r) => [r._id, r.n]));
+        const ordersByDay = {};
+        for (const o of ordersPeriodDocs) {
+          const d = day(o.created_at);
+          ordersByDay[d] = (ordersByDay[d] || 0) + 1;
+        }
+        let revenueTotalPaise = 0;
+        let revenuePeriodPaise = 0;
+        const revenueByDay = {};
+        for (const p of paidPaymentsAll) {
+          revenueTotalPaise += p.amount_paise;
+          if (p.paid_at && p.paid_at >= since) {
+            revenuePeriodPaise += p.amount_paise;
+            const d = day(p.paid_at);
+            revenueByDay[d] = (revenueByDay[d] || 0) + p.amount_paise;
+          }
+        }
 
-    const series = Array.from({ length: days }, (_, i) => {
-      const d = day(new Date(Date.now() - (days - 1 - i) * DAY).toISOString());
-      return { date: d, orders: ordersByDay[d] || 0, revenue: paiseToInr(revenueByDay[d] || 0) };
-    });
+        const series = Array.from({ length: days }, (_, i) => {
+          const d = day(new Date(Date.now() - (days - 1 - i) * DAY).toISOString());
+          return { date: d, orders: ordersByDay[d] || 0, revenue: paiseToInr(revenueByDay[d] || 0) };
+        });
 
-    const [dueSoon, recentOrders] = await Promise.all([
-      enrichOrdersWithUsers(dueSoonRaw),
-      enrichOrdersWithUsers(recentOrdersRaw),
-    ]);
+        const [dueSoon, recentOrders] = await Promise.all([
+          enrichOrdersWithUsers(dueSoonRaw),
+          enrichOrdersWithUsers(recentOrdersRaw),
+        ]);
 
-    return {
-      orders: byStatus,
-      awaitingPayment: byStatus.pending_payment || 0,
-      working: (byStatus.in_progress || 0) + (byStatus.quality_check || 0),
-      overdue,
-      revenueTotal: paiseToInr(revenueTotalPaise),
-      days,
-      revenuePeriod: paiseToInr(revenuePeriodPaise),
-      paidOrdersPeriod,
-      newLeads,
-      pendingReviews,
-      customers,
-      newCustomersPeriod,
-      dueSoon: dueSoon.map(orderRow),
-      recentOrders: recentOrders.map(orderRow),
-      recentLeads: recentLeadsRaw.map((l) => ({
-        id: l.id,
-        type: l.type,
-        name: l.name,
-        contact: l.email || (l.phone ? `${l.country_code} ${l.phone}` : ''),
-        at: l.created_at,
-      })),
-      series,
-    };
+        return {
+          orders: byStatus,
+          awaitingPayment: byStatus.pending_payment || 0,
+          working: (byStatus.in_progress || 0) + (byStatus.quality_check || 0),
+          overdue,
+          revenueTotal: paiseToInr(revenueTotalPaise),
+          days,
+          revenuePeriod: paiseToInr(revenuePeriodPaise),
+          paidOrdersPeriod,
+          newLeads,
+          pendingReviews,
+          customers,
+          newCustomersPeriod,
+          dueSoon: dueSoon.map(orderRow),
+          recentOrders: recentOrders.map(orderRow),
+          recentLeads: recentLeadsRaw.map((l) => ({
+            id: l.id,
+            type: l.type,
+            name: l.name,
+            contact: l.email || (l.phone ? `${l.country_code} ${l.phone}` : ''),
+            at: l.created_at,
+          })),
+          series,
+        };
+      },
+      { l1Ms: 15_000, staleMs: 45_000, ttlSec: 180 }
+    );
   });
 
   /* ------------------------------------------------------------- orders */
@@ -325,7 +343,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     if (query.customer) filter.user_id = Number(query.customer);
 
     const sortObj = { deadline: { deadline: 1 }, oldest: { id: 1 } }[query.sort] || { id: -1 };
-    const orders = await Order.find(filter).sort(sortObj).lean();
+    const orders = await Order.find(filter).select('-instructions').sort(sortObj).lean();
     let enriched = await enrichOrdersWithUsers(orders);
 
     const q = text(query.q, 100);
@@ -340,13 +358,35 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/orders', async (c) => {
     staff(c);
-    const list = (await orderList(c.query)).map(orderRow);
-    return { ...paginate(list, c.query.page, 25), statuses: STATUS_LABELS };
+    const q = text(c.query.q, 100);
+    const norm = {
+      status: ORDER_STATUSES.includes(c.query.status) ? c.query.status : '',
+      view: ['overdue', 'due-soon', 'unpaid'].includes(c.query.view) ? c.query.view : '',
+      customer: c.query.customer ? String(Number(c.query.customer) || '') : '',
+      sort: ['deadline', 'oldest'].includes(c.query.sort) ? c.query.sort : '',
+      q,
+      page: Math.max(1, Number(c.query.page) || 1),
+    };
+    const res = await adminCache(
+      `orders:${queryHash(norm)}`,
+      async () => {
+        const list = (await orderList(norm)).map(orderRow);
+        return { ...paginate(list, norm.page, 25), statuses: STATUS_LABELS };
+      },
+      { ttlSec: q ? 45 : 180 }
+    );
+    const ts = now();
+    return {
+      ...res,
+      items: res.items.map((o) => ({ ...o, overdue: isOverdue(o, ts) })),
+    };
   });
 
   add('GET', '/admin/orders/:id', async (c) => {
     staff(c);
-    return adminOrder(await orderByCode(c.params.id));
+    const code = text(c.params.id, 60);
+    const res = await adminCache(`order:${code}`, async () => adminOrder(await orderByCode(code)), { ttlSec: 180 });
+    return { ...res, overdue: isOverdue(res) };
   });
 
   add('PATCH', '/admin/orders/:id', async (c) => {
@@ -388,6 +428,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       if (STATUS_MESSAGES[status]) await addMessage(order.id, 'support', STATUS_MESSAGES[status], admin.id);
     }
     await audit(admin, 'order.update', 'order', order.code, `Order ${order.code}: ${changes.join(', ')}`);
+    invalidateAdminData();
 
     const customer = await User.findOne({ id: order.user_id }).lean();
     if (status !== order.status && customer?.email && STATUS_MESSAGES[status]) {
@@ -424,6 +465,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     });
     await markPaid(order.id, { paymentId });
     await audit(admin, 'order.mark_paid', 'order', order.code, `Order ${order.code} marked paid: INR ${paiseToInr(amountPaise)} by ${method}${reference ? ` (ref ${reference})` : ''}`);
+    invalidateAdminData();
     return adminOrder(await orderByCode(order.code));
   });
 
@@ -438,6 +480,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       text: note,
       created_at: now(),
     });
+    invalidateAdminData();
     return adminOrder(order);
   });
 
@@ -466,6 +509,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       }
       await addMessage(order.id, 'support', `Your finished work has been uploaded (${saved.map((f) => f.name).join(', ')}). Download it from the Files section.`, admin.id);
       await audit(admin, 'order.deliver', 'order', order.code, `Uploaded finished work to ${order.code}: ${saved.map((f) => f.name).join(', ')}`);
+      invalidateAdminData();
 
       const customer = await User.findOne({ id: order.user_id }).lean();
       if (customer?.email) {
@@ -488,6 +532,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     await OrderFile.deleteOne({ id: file.id });
     await deleteStoredFile(config.dataDir, order.code, file);
     await audit(admin, 'order.file_delete', 'order', order.code, `Removed file "${file.name}" from ${order.code}`);
+    invalidateAdminData();
     return adminOrder(order);
   });
 
@@ -496,6 +541,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     const order = await orderByCode(c.params.id);
     const message = requireText(c.body.text, 'Please type a message.', 2000);
     await addMessage(order.id, c.body.as === 'writer' ? 'writer' : 'support', message, admin.id);
+    invalidateAdminData();
     const customer = await User.findOne({ id: order.user_id }).lean();
     if (customer?.email) {
       emailCustomer(
@@ -511,42 +557,57 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/customers', async (c) => {
     staff(c);
-    const filter = {};
     const q = text(c.query.q, 100);
-    if (q) {
-      const re = ciRegex(q);
-      const numRe = ciRegex(q.replace(/\D/g, '') || q);
-      filter.$or = [{ name: re }, { email: re }, { phone: numRe }];
-    }
-    if (c.query.filter === 'disabled') filter.disabled_at = { $ne: null };
+    const norm = {
+      q,
+      filter: ['disabled', 'staff'].includes(c.query.filter) ? c.query.filter : '',
+      sort: ['name', 'spent', 'orders'].includes(c.query.sort) ? c.query.sort : '',
+      page: Math.max(1, Number(c.query.page) || 1),
+    };
+    return adminCache(
+      `customers:${queryHash(norm)}`,
+      async () => {
+        const filter = {};
+        if (q) {
+          const re = ciRegex(q);
+          const numRe = ciRegex(q.replace(/\D/g, '') || q);
+          filter.$or = [{ name: re }, { email: re }, { phone: numRe }];
+        }
+        if (norm.filter === 'disabled') filter.disabled_at = { $ne: null };
 
-    const rawUsers = await User.find(filter).sort({ id: -1 }).lean();
-    let rows = (await enrichCustomers(rawUsers)).map(customerRow);
-    if (c.query.filter === 'staff') rows = rows.filter((u) => u.role === 'admin');
-    if (c.query.sort === 'name') rows.sort((a, b) => a.name.localeCompare(b.name));
-    else if (c.query.sort === 'spent') rows.sort((a, b) => b.spent - a.spent);
-    else if (c.query.sort === 'orders') rows.sort((a, b) => b.orders - a.orders);
+        const rawUsers = await User.find(filter).sort({ id: -1 }).lean();
+        let rows = (await enrichCustomers(rawUsers)).map(customerRow);
+        if (norm.filter === 'staff') rows = rows.filter((u) => u.role === 'admin');
+        if (norm.sort === 'name') rows.sort((a, b) => a.name.localeCompare(b.name));
+        else if (norm.sort === 'spent') rows.sort((a, b) => b.spent - a.spent);
+        else if (norm.sort === 'orders') rows.sort((a, b) => b.orders - a.orders);
 
-    return paginate(rows, c.query.page, 25);
+        return paginate(rows, norm.page, 25);
+      },
+      { ttlSec: q ? 45 : 180 }
+    );
   });
 
   add('GET', '/admin/customers/:id', async (c) => {
     staff(c);
-    const user = await userById(c.params.id);
-    const [orderDocs, txDocs, activity] = await Promise.all([
-      Order.find({ user_id: user.id }).sort({ id: -1 }).lean(),
-      WalletTransaction.find({ user_id: user.id }).sort({ id: -1 }).limit(100).lean(),
-      auditRows({ targetType: 'customer', targetId: user.id, limit: 30 }),
-    ]);
-    return {
-      ...customerRow(user),
-      countryCode: user.country_code,
-      phoneNumber: user.phone,
-      orderList: orderDocs.map((o) => orderRow({ ...o, customer: user.name })),
-      transactions: txDocs.map((t) => ({ id: t.id, type: t.type, amount: paiseToInr(t.amount_paise), note: t.note, at: t.created_at })),
-      activity,
-      canReset: config.mailReady && Boolean(user.email),
-    };
+    const id = numId(c.params.id, 'Customer');
+    return adminCache(`customer:${id}`, async () => {
+      const user = await userById(id);
+      const [orderDocs, txDocs, activity] = await Promise.all([
+        Order.find({ user_id: user.id }).select('-instructions').sort({ id: -1 }).lean(),
+        WalletTransaction.find({ user_id: user.id }).sort({ id: -1 }).limit(100).lean(),
+        auditRows({ targetType: 'customer', targetId: user.id, limit: 30 }),
+      ]);
+      return {
+        ...customerRow(user),
+        countryCode: user.country_code,
+        phoneNumber: user.phone,
+        orderList: orderDocs.map((o) => orderRow({ ...o, customer: user.name })),
+        transactions: txDocs.map((t) => ({ id: t.id, type: t.type, amount: paiseToInr(t.amount_paise), note: t.note, at: t.created_at })),
+        activity,
+        canReset: config.mailReady && Boolean(user.email),
+      };
+    });
   });
 
   add('PATCH', '/admin/customers/:id', async (c) => {
@@ -571,6 +632,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
         await audit(admin, disable ? 'customer.disable' : 'customer.enable', 'customer', user.id, `${disable ? 'Disabled' : 'Re-enabled'} account ${user.email || user.name}`);
       }
     }
+    invalidateAdminData();
     return customerRow(await userById(user.id));
   });
 
@@ -593,6 +655,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       created_at: now(),
     });
     await audit(admin, 'customer.wallet', 'customer', user.id, `Wallet ${type} INR ${paiseToInr(amount)} for ${user.email || user.name}: ${note}`);
+    invalidateAdminData();
     return customerRow(await userById(user.id));
   });
 
@@ -609,6 +672,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       text: `Hi ${user.name},\n\nOur support team sent you this link to choose a new password (it works for 1 hour):\n${absoluteUrl(`/reset-password?token=${token}`, c.req)}\n\n${config.siteName}`,
     });
     await audit(admin, 'customer.password_reset', 'customer', user.id, `Sent a password reset link to ${user.email}`);
+    invalidateAdminData();
     return { message: `A reset link was emailed to ${user.email}.` };
   });
 
@@ -616,17 +680,23 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/staff', async (c) => {
     staff(c);
-    const allUsers = await enrichCustomers(await User.find({}).lean());
-    const members = allUsers
-      .filter((u) => effectiveRole(u) === 'admin')
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(customerRow);
-    const confirmed = new Set(members.filter((m) => m.owner).map((m) => m.email.toLowerCase()));
-    const registeredEmails = new Set(allUsers.map((u) => (u.email || '').toLowerCase()).filter(Boolean));
-    const pendingOwners = config.adminEmails
-      .filter((e) => !confirmed.has(e))
-      .map((email) => ({ email, owner: true, pending: true, registered: registeredEmails.has(email) }));
-    return { members, pendingOwners };
+    return adminCache(
+      'staff',
+      async () => {
+        const allUsers = await enrichCustomers(await User.find({}).lean());
+        const members = allUsers
+          .filter((u) => effectiveRole(u) === 'admin')
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map(customerRow);
+        const confirmed = new Set(members.filter((m) => m.owner).map((m) => m.email.toLowerCase()));
+        const registeredEmails = new Set(allUsers.map((u) => (u.email || '').toLowerCase()).filter(Boolean));
+        const pendingOwners = config.adminEmails
+          .filter((e) => !confirmed.has(e))
+          .map((email) => ({ email, owner: true, pending: true, registered: registeredEmails.has(email) }));
+        return { members, pendingOwners };
+      },
+      { l1Ms: 20_000, staleMs: 60_000, ttlSec: 300 }
+    );
   });
 
   add('POST', '/admin/staff', async (c) => {
@@ -639,6 +709,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     await User.updateOne({ id: user.id }, { $set: { role: 'admin' } });
     invalidateUserCache(user.id);
     await audit(admin, 'staff.add', 'customer', user.id, `Gave staff access to ${email}`);
+    invalidateAdminData();
     return { ok: true };
   });
 
@@ -651,6 +722,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     await Session.deleteMany({ user_id: user.id });
     invalidateUserCache(user.id, { revokeAll: true });
     await audit(admin, 'staff.remove', 'customer', user.id, `Removed staff access from ${user.email || user.name}`);
+    invalidateAdminData();
     return { ok: true };
   });
 
@@ -683,57 +755,76 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/payments', async (c) => {
     staff(c);
-    const filter = {};
-    if (['created', 'paid', 'failed'].includes(c.query.status)) filter.status = c.query.status;
-    if (['stripe', 'razorpay', 'manual'].includes(c.query.provider)) filter.provider = c.query.provider;
+    const norm = {
+      status: ['created', 'paid', 'failed'].includes(c.query.status) ? c.query.status : '',
+      provider: ['stripe', 'razorpay', 'manual'].includes(c.query.provider) ? c.query.provider : '',
+      page: Math.max(1, Number(c.query.page) || 1),
+    };
+    return adminCache(`payments:${queryHash(norm)}`, async () => {
+      const filter = {};
+      if (norm.status) filter.status = norm.status;
+      if (norm.provider) filter.provider = norm.provider;
 
-    const rows = (await enrichedPayments(filter)).map((p) => ({
-      id: p.id,
-      order: p.code,
-      customer: p.customer,
-      provider: p.provider,
-      method: p.method,
-      reference: p.reference || '',
-      amount: paiseToInr(p.amount_paise),
-      wallet: paiseToInr(p.wallet_paise),
-      status: p.status,
-      recordedBy: p.recorded_by_name,
-      createdAt: p.created_at,
-      paidAt: p.paid_at,
-    }));
-    const paidTotal = rows.filter((p) => p.status === 'paid').reduce((s, p) => s + p.amount, 0);
-    return { ...paginate(rows, c.query.page, 30), paidTotal: Math.round(paidTotal * 100) / 100 };
+      const rows = (await enrichedPayments(filter)).map((p) => ({
+        id: p.id,
+        order: p.code,
+        customer: p.customer,
+        provider: p.provider,
+        method: p.method,
+        reference: p.reference || '',
+        amount: paiseToInr(p.amount_paise),
+        wallet: paiseToInr(p.wallet_paise),
+        status: p.status,
+        recordedBy: p.recorded_by_name,
+        createdAt: p.created_at,
+        paidAt: p.paid_at,
+      }));
+      const paidTotal = rows.filter((p) => p.status === 'paid').reduce((s, p) => s + p.amount, 0);
+      return { ...paginate(rows, norm.page, 30), paidTotal: Math.round(paidTotal * 100) / 100 };
+    });
   });
 
   /* -------------------------------------------------------------- inbox */
 
   add('GET', '/admin/inbox', async (c) => {
     staff(c);
-    const filter = {};
-    if (['new', 'handled'].includes(c.query.status)) filter.status = c.query.status;
-    if (c.query.type) filter.type = text(c.query.type, 20);
     const q = text(c.query.q, 100);
-    if (q) {
-      const re = ciRegex(q);
-      filter.$or = [{ name: re }, { email: re }, { phone: re }, { message: re }];
-    }
-    const rows = await Lead.find(filter).sort({ id: -1 }).lean();
-    return paginate(
-      rows.map((l) => ({
-        id: l.id,
-        type: l.type,
-        name: l.name,
-        email: l.email,
-        phone: l.phone ? `${l.country_code} ${l.phone}` : '',
-        subject: l.subject,
-        message: l.message,
-        details: JSON.parse(l.details_json),
-        notes: l.notes,
-        status: l.status,
-        at: l.created_at,
-      })),
-      c.query.page,
-      30
+    const norm = {
+      status: ['new', 'handled'].includes(c.query.status) ? c.query.status : '',
+      type: text(c.query.type, 20),
+      q,
+      page: Math.max(1, Number(c.query.page) || 1),
+    };
+    return adminCache(
+      `inbox:${queryHash(norm)}`,
+      async () => {
+        const filter = {};
+        if (norm.status) filter.status = norm.status;
+        if (norm.type) filter.type = norm.type;
+        if (q) {
+          const re = ciRegex(q);
+          filter.$or = [{ name: re }, { email: re }, { phone: re }, { message: re }];
+        }
+        const rows = await Lead.find(filter).sort({ id: -1 }).lean();
+        return paginate(
+          rows.map((l) => ({
+            id: l.id,
+            type: l.type,
+            name: l.name,
+            email: l.email,
+            phone: l.phone ? `${l.country_code} ${l.phone}` : '',
+            subject: l.subject,
+            message: l.message,
+            details: JSON.parse(l.details_json),
+            notes: l.notes,
+            status: l.status,
+            at: l.created_at,
+          })),
+          norm.page,
+          30
+        );
+      },
+      { ttlSec: q ? 45 : 180 }
     );
   });
 
@@ -745,6 +836,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     const notes = c.body.notes === undefined ? lead.notes : text(c.body.notes, 2000);
     await Lead.updateOne({ id: lead.id }, { $set: { status, notes } });
     if (status !== lead.status) await audit(admin, 'lead.status', 'lead', lead.id, `Marked ${lead.type} request from ${lead.name || lead.email || lead.phone} as ${status}`);
+    invalidateAdminData();
     return { id: lead.id, status, notes };
   });
 
@@ -754,6 +846,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     if (!lead) throw new ApiError('Request not found.', 404);
     await Lead.deleteOne({ id: lead.id });
     await audit(admin, 'lead.delete', 'lead', lead.id, `Deleted ${lead.type} request from ${lead.name || lead.email || lead.phone}`);
+    invalidateAdminData();
     return { ok: true };
   });
 
@@ -761,22 +854,27 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/reviews', async (c) => {
     staff(c);
-    const status = ['pending', 'approved', 'rejected'].includes(c.query.status) ? c.query.status : 'pending';
-    const [agg, list] = await Promise.all([
-      Review.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
-      Review.find({ status }).sort({ id: -1 }).lean(),
-    ]);
-    const counts = Object.fromEntries(agg.map((r) => [r._id, r.n]));
-    const rows = list.map((r) => ({
-      id: r.id,
-      name: r.name,
-      rating: r.rating,
-      text: r.text,
-      location: r.location,
-      status: r.status,
-      date: r.created_at.slice(0, 10),
-    }));
-    return { ...paginate(rows, c.query.page, 30), counts };
+    const norm = {
+      status: ['pending', 'approved', 'rejected'].includes(c.query.status) ? c.query.status : 'pending',
+      page: Math.max(1, Number(c.query.page) || 1),
+    };
+    return adminCache(`reviews:${queryHash(norm)}`, async () => {
+      const [agg, list] = await Promise.all([
+        Review.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
+        Review.find({ status: norm.status }).sort({ id: -1 }).lean(),
+      ]);
+      const counts = Object.fromEntries(agg.map((r) => [r._id, r.n]));
+      const rows = list.map((r) => ({
+        id: r.id,
+        name: r.name,
+        rating: r.rating,
+        text: r.text,
+        location: r.location,
+        status: r.status,
+        date: r.created_at.slice(0, 10),
+      }));
+      return { ...paginate(rows, norm.page, 30), counts };
+    });
   });
 
   add('PATCH', '/admin/reviews/:id', async (c) => {
@@ -786,6 +884,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     const status = ['approved', 'rejected', 'pending'].includes(c.body.status) ? c.body.status : 'pending';
     await Review.updateOne({ id: review.id }, { $set: { status } });
     await audit(admin, 'review.status', 'review', review.id, `${status === 'approved' ? 'Published' : status === 'rejected' ? 'Rejected' : 'Moved back'} review by ${review.name}`);
+    invalidateAdminData();
     publicChanged();
     return { id: review.id, status };
   });
@@ -796,6 +895,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     if (!review) throw new ApiError('Review not found.', 404);
     await Review.deleteOne({ id: review.id });
     await audit(admin, 'review.delete', 'review', review.id, `Deleted review by ${review.name}`);
+    invalidateAdminData();
     publicChanged();
     return { ok: true };
   });
@@ -804,8 +904,14 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/coupons', async (c) => {
     staff(c);
-    const rows = await Coupon.find({}).sort({ sort: 1, id: 1 }).lean();
-    return { items: rows.map(couponJson), audiences: AUDIENCES };
+    return adminCache(
+      'coupons',
+      async () => {
+        const rows = await Coupon.find({}).sort({ sort: 1, id: 1 }).lean();
+        return { items: rows.map(couponJson), audiences: AUDIENCES };
+      },
+      { l1Ms: 20_000, staleMs: 60_000, ttlSec: 300 }
+    );
   });
 
   add('POST', '/admin/coupons', async (c) => {
@@ -831,6 +937,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     });
     await audit(admin, 'coupon.create', 'coupon', id, `Created coupon ${v.code} (${v.percent}% off)`);
     invalidateCouponCache(v.code);
+    invalidateAdminData();
     publicChanged();
     return couponJson(created.toObject());
   });
@@ -865,6 +972,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     await audit(admin, 'coupon.update', 'coupon', existing.id, `Updated coupon ${v.code}${v.active ? '' : ' (switched off)'}`);
     invalidateCouponCache(existing.code);
     if (v.code !== existing.code) invalidateCouponCache(v.code);
+    invalidateAdminData();
     publicChanged();
     return couponJson(updated);
   });
@@ -876,6 +984,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     await Coupon.deleteOne({ id: existing.id });
     await audit(admin, 'coupon.delete', 'coupon', existing.id, `Deleted coupon ${existing.code}`);
     invalidateCouponCache(existing.code);
+    invalidateAdminData();
     publicChanged();
     return { ok: true };
   });
@@ -884,12 +993,18 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/writers', async (c) => {
     staff(c);
-    const [agg, writers] = await Promise.all([
-      Order.aggregate([{ $match: { writer_slug: { $ne: null } } }, { $group: { _id: '$writer_slug', n: { $sum: 1 } } }]),
-      Writer.find({}).sort({ sort: 1, id: 1 }).lean(),
-    ]);
-    const assigned = Object.fromEntries(agg.map((r) => [r._id, r.n]));
-    return { items: writers.map((w) => ({ ...writerJson(w), assignedOrders: assigned[w.slug] || 0 })) };
+    return adminCache(
+      'writers',
+      async () => {
+        const [agg, writers] = await Promise.all([
+          Order.aggregate([{ $match: { writer_slug: { $ne: null } } }, { $group: { _id: '$writer_slug', n: { $sum: 1 } } }]),
+          Writer.find({}).sort({ sort: 1, id: 1 }).lean(),
+        ]);
+        const assigned = Object.fromEntries(agg.map((r) => [r._id, r.n]));
+        return { items: writers.map((w) => ({ ...writerJson(w), assignedOrders: assigned[w.slug] || 0 })) };
+      },
+      { l1Ms: 20_000, staleMs: 60_000, ttlSec: 300 }
+    );
   });
 
   add('POST', '/admin/writers', async (c) => {
@@ -919,6 +1034,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       updated_at: now(),
     });
     await audit(admin, 'writer.create', 'writer', id, `Added writer ${v.name}`);
+    invalidateAdminData();
     publicChanged();
     return writerJson(created.toObject());
   });
@@ -960,6 +1076,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       await Order.updateMany({ writer_slug: existing.slug }, { $set: { writer_slug: v.slug, writer_name: v.name } });
     }
     await audit(admin, 'writer.update', 'writer', existing.id, `Updated writer ${v.name}${v.active ? '' : ' (hidden from the site)'}`);
+    invalidateAdminData();
     publicChanged();
     return writerJson(updated);
   });
@@ -972,6 +1089,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
     if (n) throw new ApiError(`${existing.name} is assigned to ${n} order(s). Hide the profile instead of deleting it.`, 409);
     await Writer.deleteOne({ id: existing.id });
     await audit(admin, 'writer.delete', 'writer', existing.id, `Deleted writer ${existing.name}`);
+    invalidateAdminData();
     publicChanged();
     return { ok: true };
   });
@@ -981,10 +1099,16 @@ export function registerAdminRoutes({ add, publicChanged }) {
   add('GET', '/admin/activity', async (c) => {
     staff(c);
     const page = Math.max(1, Number(c.query.page) || 1);
-    const total = await AuditLog.countDocuments({});
-    const pages = Math.max(1, Math.ceil(total / 50));
-    const items = await auditRows({ limit: 50, offset: (Math.min(page, pages) - 1) * 50 });
-    return { items, total, page: Math.min(page, pages), pages };
+    return adminCache(
+      `activity:${page}`,
+      async () => {
+        const total = await AuditLog.countDocuments({});
+        const pages = Math.max(1, Math.ceil(total / 50));
+        const items = await auditRows({ limit: 50, offset: (Math.min(page, pages) - 1) * 50 });
+        return { items, total, page: Math.min(page, pages), pages };
+      },
+      { l1Ms: 10_000, staleMs: 25_000, ttlSec: 90 }
+    );
   });
 
   function dirSize(dir) {
@@ -999,21 +1123,32 @@ export function registerAdminRoutes({ add, publicChanged }) {
 
   add('GET', '/admin/settings', async (c) => {
     staff(c);
-    let dbSize = 0;
-    try {
-      const stats = await mongoose.connection.db.stats();
-      dbSize = stats?.dataSize || stats?.storageSize || 0;
-    } catch {
-      dbSize = 0;
-    }
-    const [accounts, orders, files, writers, coupons, gridfsBytes] = await Promise.all([
-      User.countDocuments({}),
-      Order.countDocuments({}),
-      OrderFile.countDocuments({}),
-      Writer.countDocuments({}),
-      Coupon.countDocuments({}),
-      gridfsUploadsBytes(),
-    ]);
+    const statsData = await adminCache(
+      'settings:stats',
+      async () => {
+        let dbSize = 0;
+        try {
+          const stats = await mongoose.connection.db.stats();
+          dbSize = stats?.dataSize || stats?.storageSize || 0;
+        } catch {
+          dbSize = 0;
+        }
+        const [accounts, orders, files, writers, coupons, gridfsBytes] = await Promise.all([
+          User.countDocuments({}),
+          Order.countDocuments({}),
+          OrderFile.countDocuments({}),
+          Writer.countDocuments({}),
+          Coupon.countDocuments({}),
+          gridfsUploadsBytes(),
+        ]);
+        return {
+          database: dbSize,
+          uploads: Math.max(gridfsBytes, dirSize(path.join(config.dataDir, 'uploads'))),
+          counts: { accounts, orders, files, writers, coupons },
+        };
+      },
+      { l1Ms: 20_000, staleMs: 60_000, ttlSec: 300 }
+    );
     return {
       siteName: config.siteName,
       publicUrl: config.publicUrl || '(not set)',
@@ -1024,10 +1159,10 @@ export function registerAdminRoutes({ add, publicChanged }) {
       owners: config.adminEmails,
       storage: {
         dataDir: config.dataDir,
-        database: dbSize,
-        uploads: Math.max(gridfsBytes, dirSize(path.join(config.dataDir, 'uploads'))),
+        database: statsData.database,
+        uploads: statsData.uploads,
       },
-      counts: { accounts, orders, files, writers, coupons },
+      counts: statsData.counts,
       runtime: { node: process.version, uptimeSeconds: Math.round(process.uptime()), mode: config.isProd ? 'production' : 'development' },
     };
   });
@@ -1042,6 +1177,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       text: `This is a test email from the staff panel.\n\nIf you can read this, email is working.\n\n${config.siteName}`,
     });
     await audit(admin, 'settings.test_email', 'settings', 'mail', `Sent a test email to ${admin.email}`);
+    invalidateAdminData();
     return { message: `Test email sent to ${admin.email}.` };
   });
 
@@ -1111,6 +1247,7 @@ export function registerAdminRoutes({ add, publicChanged }) {
       ]);
     } else throw new ApiError('Unknown export.', 404);
     await audit(admin, 'export', 'export', c.params.kind, `Downloaded ${c.params.kind}`);
+    invalidateCacheKeys([`adm:activity:1:v${getAdminVersion()}`]);
     const body = Buffer.from(csv, 'utf8');
     return sendDownload(c.res, body, `${c.params.kind.replace('.csv', '')}-${stamp}.csv`, body.length, 'text/csv; charset=utf-8');
   });

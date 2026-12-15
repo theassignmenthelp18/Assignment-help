@@ -7,6 +7,7 @@ import { now, round2, HOUR } from './util.js';
 import { fileAvailabilityMap } from './files.js';
 import { invalidateCouponCache } from './coupons.js';
 import { invalidateUserCache } from './auth.js';
+import { invalidateAdminData } from './redis.js';
 import { URGENCY_HOURS } from '../src/lib/pricing.js';
 import {
   Order,
@@ -92,6 +93,7 @@ export async function addMessage(orderId, sender, message, authorId = null) {
     created_at: ts,
   });
   await Order.updateOne({ id: orderId }, { $set: { updated_at: ts } });
+  invalidateAdminData();
 }
 
 /** Marks an order as paid (idempotent). Returns true if this call did it. */
@@ -153,6 +155,7 @@ export async function markPaid(orderId, { paymentId = null, walletPaise = 0 } = 
     await Coupon.updateOne({ code: order.coupon_code }, { $inc: { used_count: 1 } });
     invalidateCouponCache(order.coupon_code, { bumpPublic: true });
   }
+  invalidateAdminData();
 
   notifyStaff(`Order paid: ${order.code}`, [
     `${order.service}, ${order.pages} page(s), due ${deadline}`,

@@ -20,7 +20,7 @@ import {
   FaPenNib,
 } from 'react-icons/fa';
 import { useStaff } from './auth.jsx';
-import { adminApi } from './api.js';
+import { adminApi, onAdminMutate, prefetchAdmin } from './api.js';
 
 const SECTIONS = [
   {
@@ -56,21 +56,52 @@ const SECTIONS = [
   },
 ];
 
+const PREFETCH_BY_PATH = {
+  '/': () => adminApi.summary(30),
+  '/orders': () => adminApi.orders({ page: 1 }),
+  '/payments': () => adminApi.payments({ page: 1 }),
+  '/customers': () => adminApi.customers({ page: 1 }),
+  '/inbox': () => adminApi.inbox({ page: 1 }),
+  '/reviews': () => adminApi.reviews({ page: 1 }),
+  '/coupons': () => adminApi.coupons(),
+  '/writers': () => adminApi.writers(),
+  '/staff': () => adminApi.staff(),
+  '/activity': () => adminApi.activity({ page: 1 }),
+  '/settings': () => adminApi.settings(),
+};
+
 export default function Shell() {
   const { user, logout } = useStaff();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [badges, setBadges] = useState({});
 
-  // Close the phone menu on navigation; refresh the counts on navigation and every minute.
+  // Close the phone menu on navigation; refresh counts from cache or background poll.
   useEffect(() => {
     setMenuOpen(false);
     adminApi.badges().then(setBadges).catch(() => {});
   }, [location.pathname]);
   useEffect(() => {
-    const id = setInterval(() => adminApi.badges().then(setBadges).catch(() => {}), 60_000);
-    return () => clearInterval(id);
+    const refreshBadges = () => adminApi.badges({ fresh: true }).then(setBadges).catch(() => {});
+    const offMutate = onAdminMutate(refreshBadges);
+    const id = setInterval(refreshBadges, 60_000);
+    return () => {
+      offMutate();
+      clearInterval(id);
+    };
   }, []);
+  useEffect(() => {
+    if (user?.role !== 'admin') return undefined;
+    const warm = () => {
+      ['/orders', '/payments', '/'].forEach((path) => prefetchAdmin(PREFETCH_BY_PATH[path]));
+    };
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warm, { timeout: 1200 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = setTimeout(warm, 150);
+    return () => clearTimeout(timer);
+  }, [user?.role]);
 
   return (
     <div className={`a-shell ${menuOpen ? 'menu-open' : ''}`}>
@@ -96,8 +127,9 @@ export default function Shell() {
               <span className="a-nav-label">{section.label}</span>
               {section.links.map(({ to, label, icon: Icon, end, badge, badgeTone, badgeTitle }) => {
                 const count = badge ? badge(badges) : 0;
+                const warmRoute = () => prefetchAdmin(PREFETCH_BY_PATH[to]);
                 return (
-                  <NavLink key={to} to={to} end={end}>
+                  <NavLink key={to} to={to} end={end} onMouseEnter={warmRoute} onFocus={warmRoute}>
                     <Icon aria-hidden="true" />
                     <span>{label}</span>
                     {count > 0 && (

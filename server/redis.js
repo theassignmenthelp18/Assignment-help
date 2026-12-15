@@ -6,7 +6,7 @@ import { config } from './config.js';
 
 const CACHE_MAX_ENTRIES = 500;
 const PUB_VER_KEY = 'iah:pub:ver';
-const PUB_VER_SYNC_MS = 5_000;
+const ADM_VER_KEY = 'iah:adm:ver';
 const NULL_SENTINEL = { __iahNull: true };
 
 const l1 = new Map();
@@ -14,9 +14,10 @@ const inFlight = new Map();
 const limiters = new Map();
 const pendingWrites = new Set();
 
-let localPubVer = 1;
-let lastVerSyncAt = 0;
-let verSyncPromise = null;
+const versionStates = {
+  pub: { redisKey: PUB_VER_KEY, prefix: 'pub:', syncMs: 5_000, localVer: 1, lastSyncAt: 0, promise: null },
+  adm: { redisKey: ADM_VER_KEY, prefix: 'adm:', syncMs: 1_500, localVer: 1, lastSyncAt: 0, promise: null },
+};
 let lastErrorAt = 0;
 
 function logRedisError(scope, error) {
@@ -103,13 +104,21 @@ export async function verifyRedisConnection() {
   const started = Date.now();
   try {
     await redis.ping();
-    const ver = await redis.get(PUB_VER_KEY);
-    if (Number.isFinite(Number(ver)) && Number(ver) >= 1) {
-      localPubVer = Number(ver);
-      lastVerSyncAt = Date.now();
-    } else {
-      await redis.set(PUB_VER_KEY, localPubVer, { nx: true });
-    }
+    const vals = await redis.mget(PUB_VER_KEY, ADM_VER_KEY);
+    const states = [versionStates.pub, versionStates.adm];
+    const initPipe = redis.pipeline();
+    let needsInit = false;
+    states.forEach((st, idx) => {
+      const n = Number(vals?.[idx]);
+      if (Number.isFinite(n) && n >= 1) {
+        st.localVer = n;
+        st.lastSyncAt = Date.now();
+      } else {
+        initPipe.set(st.redisKey, st.localVer, { nx: true });
+        needsInit = true;
+      }
+    });
+    if (needsInit) await initPipe.exec();
     const ms = Date.now() - started;
     if (!globalThis.__iahRedisLogged) {
       globalThis.__iahRedisLogged = true;
@@ -123,39 +132,53 @@ export async function verifyRedisConnection() {
   }
 }
 
-function syncPublicVersionInBackground() {
-  if (!redis || verSyncPromise || Date.now() - lastVerSyncAt < PUB_VER_SYNC_MS) return;
-  verSyncPromise = Promise.resolve(redis.get(PUB_VER_KEY))
+function clearL1Prefix(prefix) {
+  for (const k of l1.keys()) {
+    if (k.startsWith(prefix)) l1.delete(k);
+  }
+}
+
+function syncVersionInBackground(state) {
+  if (!redis || state.promise || Date.now() - state.lastSyncAt < state.syncMs) return;
+  state.promise = Promise.resolve(redis.get(state.redisKey))
     .then((remote) => {
       const n = Number(remote);
-      if (Number.isFinite(n) && n > localPubVer) {
-        localPubVer = n;
-        l1.clear();
+      if (Number.isFinite(n) && n > state.localVer) {
+        state.localVer = n;
+        clearL1Prefix(state.prefix);
       }
-      lastVerSyncAt = Date.now();
+      state.lastSyncAt = Date.now();
     })
     .catch((error) => logRedisError('ver', error))
     .finally(() => {
-      verSyncPromise = null;
+      state.promise = null;
     });
 }
 
-export function getPublicVersion() {
-  syncPublicVersionInBackground();
-  return localPubVer;
+function getScopedVersion(name) {
+  const state = versionStates[name];
+  if (!state) return 0;
+  syncVersionInBackground(state);
+  return state.localVer;
 }
 
-/** Bumps the shared public version and unlinks known keys across all instances (no KEYS/SCAN). */
-export function invalidatePublicData(keys = []) {
-  localPubVer += 1;
-  lastVerSyncAt = Date.now();
-  l1.clear();
+function invalidateScopedData(name, keys = []) {
+  const state = versionStates[name];
+  if (!state) return;
+  state.localVer += 1;
+  state.lastSyncAt = Date.now();
+  clearL1Prefix(state.prefix);
   if (!redis) return;
   const pipeline = redis.pipeline();
-  pipeline.incr(PUB_VER_KEY);
+  pipeline.incr(state.redisKey);
   if (keys.length) pipeline.unlink(...keys);
   trackBgWrite(pipeline.exec());
 }
+
+export const getPublicVersion = () => getScopedVersion('pub');
+export const getAdminVersion = () => getScopedVersion('adm');
+export const invalidatePublicData = (keys = []) => invalidateScopedData('pub', keys);
+export const invalidateAdminData = (keys = []) => invalidateScopedData('adm', keys);
 
 export function invalidateCacheKeys(keys = []) {
   if (!keys.length) return;
@@ -236,14 +259,16 @@ async function fetchAndStore(
 export async function cachedData(
   key,
   loader,
-  { l1TtlMs = 20_000, staleTtlMs = 60_000, redisTtlSec = 600, versioned = true, cacheNull = false } = {}
+  { l1TtlMs = 20_000, staleTtlMs = 60_000, redisTtlSec = 600, versioned = true, scope = versioned ? 'pub' : 'none', cacheNull = false } = {}
 ) {
-  const pubVer = versioned ? getPublicVersion() : 0;
-  const cacheKey = versioned ? `${key}:v${pubVer}` : key;
+  const isVersioned = scope !== 'none' && Boolean(versionStates[scope]);
+  const pubVer = isVersioned ? getScopedVersion(scope) : 0;
+  const scopedKey = scope === 'adm' ? `adm:${key}` : isVersioned ? `pub:${key}` : key;
+  const cacheKey = isVersioned ? `${scopedKey}:v${pubVer}` : scopedKey;
   const redisKey = `iah:${cacheKey}`;
   const hit = l1Get(cacheKey);
 
-  if (hit && (!versioned || hit.pubVer === pubVer)) {
+  if (hit && (!isVersioned || hit.pubVer === pubVer)) {
     const now = Date.now();
     if (now < hit.expiresAt) return hit.value;
     if (now < hit.staleUntil) {
@@ -252,7 +277,7 @@ export async function cachedData(
         l1TtlMs,
         staleTtlMs,
         redisTtlSec,
-        versioned,
+        versioned: isVersioned,
         pubVer,
         cacheNull,
       }).catch((error) => logRedisError('swr', error));
@@ -264,7 +289,7 @@ export async function cachedData(
     l1TtlMs,
     staleTtlMs,
     redisTtlSec,
-    versioned,
+    versioned: isVersioned,
     pubVer,
     cacheNull,
   });

@@ -43,7 +43,7 @@ import { ORDER_STATUSES, orderJson, orderByCode, addMessage, markPaid } from './
 import { validateCoupon, publicOffers } from './coupons.js';
 import { activeWriters, writerBySlug } from './writers.js';
 import { registerAdminRoutes } from './admin.js';
-import { redis, cachedData, invalidatePublicData } from './redis.js';
+import { redis, cachedData, invalidatePublicData, invalidateAdminData } from './redis.js';
 import { runTool, UNAVAILABLE_TOOLS } from './tools.js';
 import {
   User,
@@ -175,6 +175,7 @@ export function createApi() {
       ip: c.ip,
       created_at: now(),
     });
+    invalidateAdminData();
     notifyStaff(`New ${type} request`, [
       fields.name,
       fields.email,
@@ -252,6 +253,7 @@ export function createApi() {
     if (user.disabled_at) throw new ApiError('This account has been disabled. Please contact our support team.', 403);
     clearRateLimit(`login-fail:${email}:${c.ip}`);
     await User.updateOne({ id: user.id }, { $set: { last_login_at: now() } });
+    invalidateAdminData();
     await createSession(c.req, c.res, user.id, user);
     return { user: publicUser(user) };
   });
@@ -278,6 +280,7 @@ export function createApi() {
       last_login_at: ts,
     });
     const createdObj = created.toObject();
+    invalidateAdminData();
     await createSession(c.req, c.res, id, createdObj);
     return { user: publicUser(createdObj) };
   });
@@ -305,6 +308,7 @@ export function createApi() {
     }
     if (user.disabled_at) throw new ApiError('This account has been disabled. Please contact our support team.', 403);
     await User.updateOne({ id: user.id }, { $set: { last_login_at: now() } });
+    invalidateAdminData();
     await createSession(c.req, c.res, user.id, user);
     return { user: publicUser(user) };
   });
@@ -381,6 +385,7 @@ export function createApi() {
       { returnDocument: 'after' }
     ).lean();
     warmUserCache(updated);
+    invalidateAdminData();
     return publicUser(updated);
   });
   add('POST', '/users/me/phone', async (c) => {
@@ -411,6 +416,7 @@ export function createApi() {
     }
     const fresh = await User.findOne({ id: user.id }).lean();
     warmUserCache(fresh);
+    invalidateAdminData();
     return { user: publicUser(fresh), bonus: paiseToInr(bonus) };
   });
   add('GET', '/wallet', async (c) => {
@@ -471,6 +477,7 @@ export function createApi() {
     });
     await OrderTimeline.create({ id: await nextId('order_timeline'), order_id: orderId, status: 'pending_payment', at: created });
     await addMessage(orderId, 'support', 'Thanks for your order! Complete the payment and we will assign your writer right away.');
+    invalidateAdminData();
 
     notifyStaff(`New order ${orderCode} (awaiting payment)`, [
       `${service}, ${price.pages} page(s), ${urgency}, INR ${price.total}`,
@@ -514,6 +521,7 @@ export function createApi() {
         });
       }
       notifyStaff(`Files added to ${order.code}`, saved.map((f) => f.name));
+      invalidateAdminData();
       return orderJson(order);
     },
     { upload: true }
@@ -572,6 +580,7 @@ export function createApi() {
         status: 'created',
         created_at: now(),
       });
+      invalidateAdminData();
       return {
         demoRazorpay: {
           orderId: order.code,
@@ -598,6 +607,7 @@ export function createApi() {
       status: 'created',
       created_at: now(),
     });
+    invalidateAdminData();
     try {
       if (config.payments === 'razorpay') {
         const rzpOrder = await payments.createRazorpayOrder({ order, amountPaise: gatewayPaise, paymentId });
@@ -636,6 +646,7 @@ export function createApi() {
     } catch (error) {
       console.error('[payments]', error.message);
       await Payment.updateOne({ id: paymentId }, { $set: { status: 'failed' } });
+      invalidateAdminData();
       throw new ApiError('The payment page could not be opened. Please try again in a moment.', 502);
     }
   });
@@ -961,6 +972,7 @@ export function createApi() {
       user_id: c.user?.id ?? null,
       created_at: now(),
     });
+    invalidateAdminData();
     notifyStaff('New review to approve', [`${name} (${rating}/5): ${review}`]);
     return { message: 'Thank you! Your review will appear once it has been checked.' };
   });
